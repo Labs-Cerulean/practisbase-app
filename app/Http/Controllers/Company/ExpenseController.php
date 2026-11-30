@@ -451,6 +451,8 @@ class ExpenseController extends Controller
 
         return view('company.expenses-director-reimbursement', [
             'dateMax' => $dateMax,
+            'receiptMaxBytes' => DirectorReimbursement::receiptMaxBytes(),
+            'receiptMaxLabel' => DirectorReimbursement::receiptMaxLabel(),
         ]);
     }
 
@@ -463,9 +465,12 @@ class ExpenseController extends Controller
             'description' => 'required|string|max:1000',
             'paid_on' => 'required|date|before_or_equal:today',
             'amount' => 'required|numeric|min:0.01',
-            'receipt' => 'required|file|mimes:pdf|max:8192',
+            'receipt' => 'required|file|mimes:pdf|max:'.DirectorReimbursement::RECEIPT_MAX_KILOBYTES,
         ], [
             'receipt.required' => 'Attach the PDF.',
+            'receipt.mimes' => 'Attach a PDF.',
+            'receipt.max' => DirectorReimbursement::receiptTooLargeMessage(),
+            'receipt.uploaded' => 'The PDF could not be uploaded. It must be a PDF of '.DirectorReimbursement::receiptMaxLabel().' or smaller.',
         ]);
 
         $paidOn = date('Y-m-d', strtotime($validated['paid_on']));

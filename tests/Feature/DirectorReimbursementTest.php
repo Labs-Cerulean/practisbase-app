@@ -10,8 +10,12 @@ use App\Models\CompanyJournalEntry;
 use App\Models\CompanyJournalLine;
 use App\Models\CompanyProfile;
 use App\Models\User;
+use App\Models\ClinicalAttachment;
+use App\Models\ClinicalLibraryDocument;
 use App\Support\CompanyLedger;
+use App\Support\DirectorReimbursement;
 use App\Support\FiscalYearGuard;
+use Symfony\Component\Process\Process;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -55,6 +59,12 @@ class DirectorReimbursementTest extends TestCase
         $page->assertSee('name="amount"', false);
         $page->assertSee('name="_token"', false);
         $page->assertSee('id="reimbursementTotal"', false);
+        $page->assertSee('data-max-bytes="'.DirectorReimbursement::receiptMaxBytes().'"', false);
+        $page->assertSee('data-max-label="'.DirectorReimbursement::receiptMaxLabel().'"', false);
+        $page->assertSee('up to '.DirectorReimbursement::receiptMaxLabel(), false);
+        $page->assertSee('id="reimbursementClientError"', false);
+        $page->assertSee('The PDF is larger than ', false);
+        $this->assertStringNotContainsString("setAttribute('data-pb-submitting'", $page->getContent());
         $this->assertMatchesRegularExpression('/<input[^>]*name="receipt"[^>]*required/', $page->getContent());
         $page->assertDontSee('name="supplier"', false);
         $page->assertDontSee('name="category"', false);
@@ -204,6 +214,130 @@ class DirectorReimbursementTest extends TestCase
         $this->assertSame(0, CompanyExpensePayment::where('user_id', 1)->count());
     }
 
+    public function test_a_pdf_the_size_of_the_office_sheet_posts_with_no_vat(): void
+    {
+        $user = $this->companyUser(1, 'Nicholas');
+        $this->profileFor(1);
+        $bytes = 2728932;
+        $this->assertGreaterThan(2 * 1024 * 1024, $bytes);
+        $this->assertLessThan(DirectorReimbursement::receiptMaxBytes(), $bytes);
+        $pdf = $this->pdfOfSize($bytes);
+
+        $this->actingAs($user)->post('/company/expenses/director-reimbursement', [
+            'description' => 'Office bills August to November',
+            'paid_on' => '2026-11-20',
+            'amount' => '74.86',
+            'receipt' => UploadedFile::fake()->createWithContent('office.pdf', $pdf),
+        ])->assertRedirect('/company/expenses');
+
+        $rows = CompanyExpense::where('user_id', 1)->get();
+        $this->assertCount(1, $rows);
+        $expense = $rows->first();
+        $this->assertSame('general', $expense->category);
+        $this->assertSame('director', $expense->funded_by);
+        $this->assertSame('74.86', number_format((float) $expense->amount, 2, '.', ''));
+        $this->assertSame('0.00', number_format((float) $expense->vat_amount, 2, '.', ''));
+        $this->assertSame(1, CompanyExpensePayment::where('user_id', 1)->count());
+        $this->assertSame($bytes, strlen((string) Storage::disk('local')->get($expense->receipt_path)));
+    }
+
+    public function test_an_eight_megabyte_pdf_posts_and_a_larger_one_is_explained(): void
+    {
+        $user = $this->companyUser(1, 'Nicholas');
+        $this->profileFor(1);
+        $limit = DirectorReimbursement::receiptMaxBytes();
+        $pdf = $this->pdfOfSize($limit);
+
+        $this->actingAs($user)->post('/company/expenses/director-reimbursement', [
+            'description' => 'Eight megabyte bill',
+            'paid_on' => '2026-11-20',
+            'amount' => '18.50',
+            'receipt' => UploadedFile::fake()->createWithContent('eight.pdf', $pdf),
+        ])->assertRedirect('/company/expenses');
+
+        $this->assertSame(1, CompanyExpense::where('user_id', 1)->count());
+        $expense = CompanyExpense::where('user_id', 1)->firstOrFail();
+        $this->assertSame('0.00', number_format((float) $expense->vat_amount, 2, '.', ''));
+        $this->assertSame('general', $expense->category);
+        $this->assertSame(1, CompanyExpensePayment::where('user_id', 1)->count());
+        $this->assertSame($limit, strlen((string) Storage::disk('local')->get($expense->receipt_path)));
+
+        $page = $this->actingAs($user)->from('/company/expenses/director-reimbursement')
+            ->followingRedirects()
+            ->post('/company/expenses/director-reimbursement', [
+                'description' => 'Too big',
+                'paid_on' => '2026-11-21',
+                'amount' => '9.00',
+                'receipt' => UploadedFile::fake()->createWithContent('over.pdf', $this->pdfOfSize($limit + 1)),
+            ]);
+        $page->assertOk();
+        $page->assertSee(DirectorReimbursement::receiptTooLargeMessage());
+
+        $this->assertSame(1, CompanyExpense::where('user_id', 1)->count());
+        $this->assertSame(1, CompanyExpensePayment::where('user_id', 1)->count());
+        $this->assertSame('Eight megabyte bill', CompanyExpense::where('user_id', 1)->value('description'));
+        $this->assertMatchesRegularExpression(
+            '/<button[^>]*id="reimbursementSubmit"[^>]*>Post reimbursement<\/button>/',
+            $page->getContent()
+        );
+    }
+
+    public function test_php_accepts_an_eight_megabyte_pdf_without_lowering_other_uploads(): void
+    {
+        $this->assertSame(8192, DirectorReimbursement::RECEIPT_MAX_KILOBYTES);
+        $this->assertSame('8MB', DirectorReimbursement::receiptMaxLabel());
+
+        $kilobytes = [
+            DirectorReimbursement::RECEIPT_MAX_KILOBYTES,
+            ClinicalAttachment::MAX_KILOBYTES,
+            ClinicalLibraryDocument::MAX_KILOBYTES,
+        ];
+        foreach ([
+            app_path('Http/Controllers/Company/ExpenseController.php'),
+            app_path('Http/Controllers/Company/PersonalReceiptController.php'),
+        ] as $path) {
+            preg_match_all("/'(?:receipt|invoice|proof)' => '[^'\\n]*max:(\\d+)/", file_get_contents($path), $found);
+            $this->assertNotEmpty($found[1], $path);
+            foreach ($found[1] as $limit) {
+                $this->assertGreaterThanOrEqual(8192, (int) $limit, $path);
+                $kilobytes[] = (int) $limit;
+            }
+        }
+        foreach ([
+            app_path('Http/Controllers/Pro/Engineer/DocumentController.php'),
+            app_path('Http/Controllers/Pro/Architect/DocumentController.php'),
+        ] as $path) {
+            preg_match_all('/max:(\d+)/', file_get_contents($path), $found);
+            $this->assertNotEmpty($found[1], $path);
+            foreach ($found[1] as $limit) {
+                $kilobytes[] = (int) $limit;
+            }
+        }
+
+        $ini = file_get_contents(base_path('docker/uploads.ini'));
+        $upload = $this->iniBytes($ini, 'upload_max_filesize');
+        $post = $this->iniBytes($ini, 'post_max_size');
+        $largest = max($kilobytes) * 1024;
+        $this->assertGreaterThanOrEqual($largest, $upload);
+        $this->assertGreaterThan($largest, $post);
+        $this->assertGreaterThanOrEqual(DirectorReimbursement::receiptMaxBytes(), $upload);
+        $docker = file_get_contents(base_path('Dockerfile'));
+        $this->assertStringContainsString('docker/uploads.ini', $docker);
+        $this->assertStringContainsString('/usr/local/etc/php/conf.d/uploads.ini', $docker);
+    }
+
+    public function test_an_oversized_pdf_does_not_leave_the_button_posting(): void
+    {
+        $node = trim((string) shell_exec('command -v node'));
+        $this->assertNotSame('', $node, 'node is required to run the reimbursement form script');
+
+        $process = new Process([$node, base_path('tests/js/director-reimbursement-form.test.cjs')]);
+        $process->setTimeout(20);
+        $process->mustRun();
+
+        $this->assertStringContainsString('reimbursement form ok', $process->getOutput());
+    }
+
     public function test_the_preloaded_office_sheet_is_gone_and_the_blank_form_still_posts(): void
     {
         $user = $this->companyUser(1, 'Nicholas');
@@ -259,6 +393,30 @@ class DirectorReimbursementTest extends TestCase
             'amount' => '18.50',
             'receipt' => UploadedFile::fake()->createWithContent('november.pdf', $this->miniPdf('November bills')),
         ];
+    }
+
+    private function pdfOfSize(int $bytes): string
+    {
+        $pdf = $this->miniPdf('Director reimbursement');
+        if (strlen($pdf) >= $bytes) {
+            return $pdf;
+        }
+
+        return $pdf.str_repeat("\n", $bytes - strlen($pdf));
+    }
+
+    private function iniBytes(string $ini, string $key): int
+    {
+        $this->assertSame(1, preg_match('/'.$key.'\s*=\s*(\d+)\s*([KMG])?/i', $ini, $found), $key);
+        $amount = (int) $found[1];
+        $unit = strtoupper($found[2] ?? '');
+
+        return match ($unit) {
+            'G' => $amount * 1024 * 1024 * 1024,
+            'M' => $amount * 1024 * 1024,
+            'K' => $amount * 1024,
+            default => $amount,
+        };
     }
 
     private function amountOn(CompanyExpense $expense, string $code, string $side): float

@@ -28,6 +28,8 @@ RUN composer install --optimize-autoloader --classmap-authoritative --no-scripts
     && chmod -R a+rwx storage bootstrap/cache \
     && chmod +x /app/docker/start.sh
 
+COPY docker/uploads.ini /usr/local/etc/php/conf.d/uploads.ini
+
 ENV SERVER_NAME=":8080"
 
 EXPOSE 8080
