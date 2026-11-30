@@ -18,6 +18,29 @@ class DirectorReimbursement
 {
     public const CATEGORY = 'general';
 
+    /**
+     * Same ceiling as the other company expense receipts (8MB).
+     * Laravel's file rule counts kilobytes.
+     */
+    public const RECEIPT_MAX_KILOBYTES = 8192;
+
+    public static function receiptMaxBytes(): int
+    {
+        return self::RECEIPT_MAX_KILOBYTES * 1024;
+    }
+
+    public static function receiptMaxLabel(): string
+    {
+        $megabytes = self::RECEIPT_MAX_KILOBYTES / 1024;
+
+        return rtrim(rtrim(number_format($megabytes, 2, '.', ''), '0'), '.').'MB';
+    }
+
+    public static function receiptTooLargeMessage(): string
+    {
+        return 'The PDF is larger than '.self::receiptMaxLabel().'.';
+    }
+
     public static function assertWritable(int $userId, string $paidOn): void
     {
         if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', $paidOn)) {

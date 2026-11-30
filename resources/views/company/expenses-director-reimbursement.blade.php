@@ -21,7 +21,7 @@
             </div>
         @endif
 
-        <form id="directorReimbursementForm" method="POST" action="/company/expenses/director-reimbursement" enctype="multipart/form-data" style="background: white; border: 1px solid var(--border-light); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); padding: 1rem 1.1rem;">
+        <form id="directorReimbursementForm" method="POST" action="/company/expenses/director-reimbursement" enctype="multipart/form-data" data-max-bytes="{{ $receiptMaxBytes }}" data-max-label="{{ $receiptMaxLabel }}" style="background: white; border: 1px solid var(--border-light); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); padding: 1rem 1.1rem;">
             @csrf
             <div style="margin-bottom: 1rem;">
                 <label for="reimbursementDescription" style="display: block; font-weight: 600; margin-bottom: 0.4rem; font-size: 0.9rem;">Description</label>
@@ -41,8 +41,9 @@
             <div style="margin-bottom: 1rem;">
                 <label for="reimbursementFile" style="display: block; font-weight: 600; margin-bottom: 0.4rem; font-size: 0.9rem;">PDF</label>
                 <input id="reimbursementFile" type="file" name="receipt" accept=".pdf,application/pdf" required style="width: 100%; padding: 0.4rem 0;">
-                <p style="margin: 0.35rem 0 0; font-size: 0.78rem; color: var(--text-muted); line-height: 1.4;">Required. This file is the detail. It is kept on the expense.</p>
+                <p style="margin: 0.35rem 0 0; font-size: 0.78rem; color: var(--text-muted); line-height: 1.4;">Required. PDF only, up to {{ $receiptMaxLabel }}. This file is the detail. It is kept on the expense.</p>
             </div>
+            <div id="reimbursementClientError" hidden style="background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; border-radius: var(--radius-lg); padding: 0.85rem 1.1rem; margin-bottom: 1rem; font-size: 0.9rem;"></div>
             <button type="submit" id="reimbursementSubmit" style="background: var(--primary-cerulean); color: white; border: none; padding: 0.7rem 1.15rem; border-radius: var(--radius-md); font-weight: 700; cursor: pointer;">Post reimbursement</button>
         </form>
     </div>
@@ -68,6 +69,36 @@
                 total.textContent = '€' + (Math.round(value * 100) / 100).toFixed(2);
             }
 
+            var button = document.getElementById('reimbursementSubmit');
+            var fileInput = document.getElementById('reimbursementFile');
+            var notice = document.getElementById('reimbursementClientError');
+            var label = 'Post reimbursement';
+
+            function showNotice(message) {
+                if (!notice) return;
+                notice.hidden = false;
+                notice.removeAttribute('hidden');
+                notice.textContent = message;
+            }
+
+            function clearNotice() {
+                if (!notice) return;
+                notice.hidden = true;
+                notice.setAttribute('hidden', 'hidden');
+                notice.textContent = '';
+            }
+
+            function restore() {
+                if (window.pbSubmitGuard && window.pbSubmitGuard.release) {
+                    window.pbSubmitGuard.release(form);
+                }
+                form.removeAttribute('data-pb-submitting');
+                if (button) {
+                    button.disabled = false;
+                    button.textContent = label;
+                }
+            }
+
             amount.addEventListener('input', refresh);
             total.addEventListener('click', function () { amount.focus(); });
             form.addEventListener('submit', function (event) {
@@ -75,11 +106,30 @@
                     event.preventDefault();
                     return;
                 }
-                form.setAttribute('data-pb-submitting', '1');
-                var button = document.getElementById('reimbursementSubmit');
+
+                var maxBytes = Number(form.getAttribute('data-max-bytes'));
+                var maxLabel = form.getAttribute('data-max-label') || '8MB';
+                var file = fileInput && fileInput.files && fileInput.files.length ? fileInput.files[0] : null;
+                if (file && maxBytes > 0 && file.size > maxBytes) {
+                    event.preventDefault();
+                    showNotice('The PDF is larger than ' + maxLabel + '.');
+                    restore();
+                    return;
+                }
+
+                clearNotice();
+                // The shared submit guard sets data-pb-submitting while this
+                // event is still bubbling. Setting it here makes that guard
+                // treat the first post as a second click, cancel it, and
+                // leave the button on Posting.
                 if (button) {
-                    button.textContent = 'Posting…';
-                    setTimeout(function () { button.disabled = true; }, 0);
+                    window.setTimeout(function () {
+                        if (form.getAttribute('data-pb-submitting') === '1') {
+                            button.textContent = 'Posting…';
+                        } else {
+                            restore();
+                        }
+                    }, 0);
                 }
             });
             refresh();
