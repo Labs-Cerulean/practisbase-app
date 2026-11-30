@@ -13,6 +13,7 @@ use App\Support\CompanyExpenseFiles;
 use App\Support\CompanyExpenseMonths;
 use App\Support\CompanyLedger;
 use App\Support\CompanyStoredFile;
+use App\Support\DirectorReimbursement;
 use App\Support\FiscalYearGuard;
 use App\Support\OfficeReimbursementClaim;
 use App\Support\PdfPlainText;
@@ -507,6 +508,81 @@ class ExpenseController extends Controller
         );
     }
 
+    public function directorReimbursement()
+    {
+        $user = Auth::user();
+        $profile = CompanyBooks::ensureProfile($user);
+        $dateMax = date('Y-m-d');
+        $periodEnd = $profile->first_period_end
+            ? $profile->first_period_end->format('Y-m-d')
+            : CompanyBooks::FIRST_PERIOD_END;
+        if ($dateMax > $periodEnd) {
+            $dateMax = $periodEnd;
+        }
+
+        return view('company.expenses-director-reimbursement', [
+            'dateMax' => $dateMax,
+        ]);
+    }
+
+    public function storeDirectorReimbursement(Request $request)
+    {
+        $user = Auth::user();
+        CompanyBooks::ensureProfile($user);
+
+        $validated = $request->validate([
+            'description' => 'required|string|max:1000',
+            'paid_on' => 'required|date|before_or_equal:today',
+            'amount' => 'required|numeric|min:0.01',
+            'receipt' => 'required|file|mimes:pdf|max:8192',
+        ], [
+            'receipt.required' => 'Attach the PDF.',
+        ]);
+
+        $paidOn = date('Y-m-d', strtotime($validated['paid_on']));
+        $description = trim($validated['description']);
+        $amount = round((float) $validated['amount'], 2);
+
+        try {
+            DirectorReimbursement::assertWritable((int) $user->id, $paidOn);
+        } catch (ValidationException $e) {
+            return back()->withErrors($e->errors())->withInput();
+        }
+
+        $stored = $request->file('receipt')->store(
+            TenantStorage::companyReceiptsPath($user->id),
+            TenantStorage::diskName()
+        );
+        if (! is_string($stored) || $stored === '' || CompanyStoredFile::owned($stored, TenantStorage::companyReceiptsPath($user->id)) === null) {
+            if (is_string($stored) && $stored !== '') {
+                TenantStorage::disk()->delete($stored);
+            }
+
+            return back()->withErrors([
+                'receipt' => 'The PDF could not be stored.',
+            ])->withInput();
+        }
+
+        try {
+            $payment = DirectorReimbursement::post(
+                (int) $user->id,
+                $paidOn,
+                $description,
+                $amount,
+                $stored
+            );
+        } catch (ValidationException $e) {
+            $this->deleteUnusedReceipt($stored);
+
+            return back()->withErrors($e->errors())->withInput();
+        }
+
+        return redirect('/company/expenses')->with(
+            'success',
+            'Director reimbursement of €'.number_format((float) $payment->amount, 2).' is on the books. The PDF is on the expense.'
+        );
+    }
+
     public function correct(Request $request, int $expense)
     {
         $user = Auth::user();
@@ -967,6 +1043,13 @@ class ExpenseController extends Controller
             $request->boolean('download'),
             'receipt'
         );
+    }
+
+    private function deleteUnusedReceipt(?string $path): void
+    {
+        if (is_string($path) && $path !== '') {
+            TenantStorage::disk()->delete($path);
+        }
     }
 
     private function ownedFile(?string $path, string $prefix, bool $download, string $name)
