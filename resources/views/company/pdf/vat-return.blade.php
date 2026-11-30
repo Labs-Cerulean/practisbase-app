@@ -65,6 +65,12 @@
             <td>Input VAT</td>
             <td class="num">€{{ number_format((float) $vatReturn['input_vat'], 2) }}</td>
         </tr>
+        @if(($vatReturn['blocked_meal_vat'] ?? 0) > 0.009)
+        <tr>
+            <td>Meal VAT blocked (in the cost, not reclaimed)</td>
+            <td class="num">€{{ number_format((float) $vatReturn['blocked_meal_vat'], 2) }}</td>
+        </tr>
+        @endif
         <tr>
             <td>
                 @if($vatReturn['position'] === 'pay')

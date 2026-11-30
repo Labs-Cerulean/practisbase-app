@@ -39,6 +39,7 @@ class FiscalReportEngine
         $fiscalRevenue = (float) $attributed['fiscal_revenue'];
         $deductibleExpenses = (float) $attributed['deductible_expenses'];
         $inputVat = (float) $attributed['input_vat'];
+        $blockedMealVat = (float) ($attributed['blocked_meal_vat'] ?? 0);
         $art10OutputVat = (float) $attributed['art10_output_vat'];
         $expenseInfo = $attributed['expense_info'];
         $netProfit = max(0, $fiscalRevenue - $deductibleExpenses);
@@ -92,10 +93,13 @@ class FiscalReportEngine
             $breakdowns['vat'] = [
                 'Output VAT (Article 10 periods only)' => '€'.number_format($art10OutputVat, 2),
                 'Less: Input VAT (expenses in Article 10 periods)' => '-€'.number_format($inputVat, 2),
-                'Net VAT Due' => '€'.number_format($vatLiability, 2).($vatLiability < 0 ? ' (reclaim)' : ''),
-                'Fiscal revenue (regime-aware)' => '€'.number_format($fiscalRevenue, 2),
-                'Deductible expenses (regime-aware)' => '€'.number_format($deductibleExpenses, 2),
             ];
+            if ($blockedMealVat > 0.009) {
+                $breakdowns['vat']['Meal VAT blocked (in the cost, not reclaimed)'] = '€'.number_format($blockedMealVat, 2);
+            }
+            $breakdowns['vat']['Net VAT Due'] = '€'.number_format($vatLiability, 2).($vatLiability < 0 ? ' (reclaim)' : '');
+            $breakdowns['vat']['Fiscal revenue (regime-aware)'] = '€'.number_format($fiscalRevenue, 2);
+            $breakdowns['vat']['Deductible expenses (regime-aware)'] = '€'.number_format($deductibleExpenses, 2);
             if ($mixedVat) {
                 $breakdowns['vat']['Note'] = 'VAT status changed mid-year — only Article 10 dated invoices/expenses enter VAT.';
             }
@@ -276,6 +280,7 @@ class FiscalReportEngine
                 'output_vat' => 0.0,
                 'deductible_expenses' => 0.0,
                 'input_vat' => 0.0,
+                'blocked_meal_vat' => 0.0,
                 'ledger_ex_vat' => 0.0,
                 'ledger_vat' => 0.0,
             ];
@@ -358,6 +363,7 @@ class FiscalReportEngine
             $vat = (float) $expense->vat_amount;
             $category = (string) $expense->category;
             $treatment = ExpenseTreatment::forCategory($category);
+            $blocked = ExpenseTreatment::blocksInputVat($category);
             $ledgerExVat += $ex;
             $ledgerVat += $vat;
             $bucket[$i]['ledger_ex_vat'] += $ex;
@@ -368,10 +374,11 @@ class FiscalReportEngine
                 if ($isArt10) {
                     $bucket[$i]['input_vat'] += $vat;
                 }
+
                 continue;
             }
 
-            $grossOrNet = $isArt10 ? $ex : ($ex + $vat);
+            $grossOrNet = ($isArt10 && ! $blocked) ? $ex : ($ex + $vat);
             $share = 100.0;
             if ($treatment === ExpenseTreatment::BUSINESS_SHARE) {
                 $share = max(0.0, min(100.0, (float) ($expense->business_use_percent ?? 0)));
@@ -384,7 +391,9 @@ class FiscalReportEngine
             $deduct = $grossOrNet * ($share / 100.0);
             $bucket[$i]['deductible_expenses'] += $deduct;
             $cashDeductible += $deduct;
-            if ($isArt10) {
+            if ($blocked) {
+                $bucket[$i]['blocked_meal_vat'] += max(0, $vat);
+            } elseif ($isArt10) {
                 $bucket[$i]['input_vat'] += $vat * ($share / 100.0);
             }
         }
@@ -457,6 +466,7 @@ class FiscalReportEngine
         $fiscalRevenue = 0.0;
         $deductible = 0.0;
         $inputVat = 0.0;
+        $blockedMealVat = 0.0;
         $art10OutputVat = 0.0;
         $ptProfit = 0.0;
         $ftProfit = 0.0;
@@ -472,6 +482,7 @@ class FiscalReportEngine
             $fiscalRevenue += $row['fiscal_revenue'];
             $deductible += $row['deductible_expenses'];
             $inputVat += $row['input_vat'];
+            $blockedMealVat += $row['blocked_meal_vat'] ?? 0;
             $vatStatus = $row['regime']['vat_status'] ?? '';
             $employment = $row['regime']['employment_type'] ?? '';
             $vatStatuses[$vatStatus] = true;
@@ -507,6 +518,7 @@ class FiscalReportEngine
             'fiscal_revenue' => $fiscalRevenue,
             'deductible_expenses' => $useLedger ? $deductible : $estimate,
             'input_vat' => $useLedger ? $inputVat : 0.0,
+            'blocked_meal_vat' => $useLedger ? round($blockedMealVat, 2) : 0.0,
             'art10_output_vat' => $art10OutputVat,
             'expense_info' => $expenseInfo,
             'pt_profit' => max(0, $ptProfit),
@@ -803,7 +815,7 @@ class FiscalReportEngine
             return null;
         }
 
-        $end = \Illuminate\Support\Carbon::create($year, 12, 31)->startOfDay();
+        $end = Carbon::create($year, 12, 31)->startOfDay();
 
         return (int) $user->date_of_birth->diffInYears($end);
     }

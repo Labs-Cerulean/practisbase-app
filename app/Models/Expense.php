@@ -2,9 +2,9 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\Attributes\Fillable;
 
 #[Fillable([
     'user_id',
@@ -22,6 +22,7 @@ class Expense extends Model
 
     public const CATEGORIES = [
         'office' => 'Office & admin',
+        'meals' => 'Meals',
         'travel' => 'Travel (not fuel)',
         'professional' => 'Professional fees',
         'software' => 'Software & subscriptions',

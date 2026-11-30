@@ -28,6 +28,7 @@
                     <li>Clinic/office rent, practice software, professional fees, warrant/registration, marketing for the practice</li>
                     <li>Equipment and tools used for clients (laptops and cars are often capital / wear &amp; tear — not always 100% in year one)</li>
                     <li>Travel that is genuinely for client work or practice duties (keep notes/receipts)</li>
+                    <li><strong>Meals</strong> — a client meal or a staff meal, when it was incurred for the practice. The VAT is not reclaimable and stays in the cost. Private entertainment is still not a practice cost.</li>
                 </ul>
             </div>
             <div>

@@ -2,6 +2,7 @@
 
 namespace App\Support;
 
+use App\Models\CapitalAsset;
 use App\Models\Expense;
 use App\Models\Invoice;
 use App\Models\TaxPayment;
@@ -86,6 +87,7 @@ class VatPeriodSummary
         $expensesExVat = 0.0;
         $expensesVatLogged = 0.0;
         $inputVat = 0.0;
+        $blockedMealVat = 0.0;
         $deductibleExpenses = 0.0;
         $hasArt10Docs = false;
 
@@ -163,6 +165,7 @@ class VatPeriodSummary
             $vat = (float) $expense->vat_amount;
             $category = (string) $expense->category;
             $treatment = ExpenseTreatment::forCategory($category);
+            $blocked = ExpenseTreatment::blocksInputVat($category);
             $expensesExVat += $ex;
             $expensesVatLogged += $vat;
 
@@ -171,6 +174,7 @@ class VatPeriodSummary
                     $hasArt10Docs = true;
                     $inputVat += $vat;
                 }
+
                 continue;
             }
 
@@ -181,9 +185,14 @@ class VatPeriodSummary
                 $share = max(0.0, min(100.0, (float) ($expense->business_use_percent ?? $user->home_office_percent ?? 0)));
             }
 
-            $grossOrNet = $isArt10 ? $ex : ($ex + $vat);
+            $grossOrNet = ($isArt10 && ! $blocked) ? $ex : ($ex + $vat);
             $deductibleExpenses += $grossOrNet * ($share / 100.0);
-            if ($isArt10) {
+            if ($blocked) {
+                $blockedMealVat += max(0, $vat);
+                if ($isArt10) {
+                    $hasArt10Docs = true;
+                }
+            } elseif ($isArt10) {
                 $hasArt10Docs = true;
                 $inputVat += $vat * ($share / 100.0);
             }
@@ -192,7 +201,7 @@ class VatPeriodSummary
         // Wear & tear is an income-tax deduction (not input VAT). Show only when its
         // attribution date falls in this period, as a separate note for the user.
         $wearAndTear = 0.0;
-        $assets = \App\Models\CapitalAsset::where('user_id', $user->id)
+        $assets = CapitalAsset::where('user_id', $user->id)
             ->where('purchase_date', '<=', $to)
             ->get();
         foreach ($assets as $asset) {
@@ -239,6 +248,7 @@ class VatPeriodSummary
             'non_art10_sales_gross' => round($nonArt10SalesGross, 2),
             'output_vat' => round($outputVat, 2),
             'input_vat' => round($inputVat, 2),
+            'blocked_meal_vat' => round($blockedMealVat, 2),
             'expenses_ex_vat' => round($expensesExVat, 2),
             'expenses_vat_logged' => round($expensesVatLogged, 2),
             'deductible_expenses' => round($deductibleExpenses, 2),
@@ -257,6 +267,7 @@ class VatPeriodSummary
                 'Article 10 sales (ex-VAT)' => '€'.number_format($art10SalesSubtotal, 2),
                 'Output VAT' => '€'.number_format($outputVat, 2),
                 'Input VAT (reclaimable)' => '€'.number_format($inputVat, 2),
+                'Meal VAT blocked (in the cost, not reclaimed)' => '€'.number_format($blockedMealVat, 2),
                 'Net VAT for period' => '€'.number_format($netVat, 2),
                 'VAT payments logged' => '€'.number_format($vatPaid, 2),
                 'VAT balance' => '€'.number_format($vatBalance, 2),

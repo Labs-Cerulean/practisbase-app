@@ -159,6 +159,9 @@
                             <option value="{{ $key }}" @selected(old('category', $read['category'] ?? 'software') === $key)>{{ $label }}</option>
                         @endforeach
                     </select>
+                    <div id="mealGuide" style="display: none; margin-top: 0.65rem; padding: 0.85rem 1rem; border: 1px solid var(--border-light); border-radius: var(--radius-md); background: #fffbeb; font-size: 0.8rem; color: #78350f; line-height: 1.45;">
+                        VAT on a client meal or a staff meal is not reclaimed. It stays in the cost. The amount you paid does not change. This is not wear and tear.
+                    </div>
                     <div id="computerGuide" style="display: none; margin-top: 0.65rem; padding: 0.85rem 1rem; border: 1px solid var(--border-light); border-radius: var(--radius-md); background: #f8fafc;">
                         <div style="font-size: 0.8rem; color: var(--primary-navy); line-height: 1.45;">
                             The 25% is wear and tear, separate from VAT. The ex-VAT cost goes on the balance sheet, then a quarter of it is written off each year for four years. The first slice uses the invoice date. The next three use 1 January. VAT you can reclaim is not written off.
@@ -287,9 +290,32 @@
                 return (Math.round(n * 100) / 100).toFixed(2);
             }
 
+            function syncMeal() {
+                var mealGuide = document.getElementById('mealGuide');
+                var isMeal = categoryEl && categoryEl.value === 'meals';
+                if (mealGuide) mealGuide.style.display = isMeal ? 'block' : 'none';
+                var rcBox = document.getElementById('isReverseCharge');
+                var hint = document.getElementById('vatHint');
+                var vatEl = document.getElementById('expenseVatAmount');
+                if (isMeal && rcBox) {
+                    rcBox.checked = false;
+                    rcBox.disabled = true;
+                } else if (rcBox) {
+                    rcBox.disabled = false;
+                }
+                if (isMeal && vatEl) {
+                    vatEl.readOnly = false;
+                    vatEl.style.background = '';
+                }
+                if (isMeal && hint && !(rcBox && rcBox.checked)) {
+                    hint.textContent = 'VAT on a meal is not reclaimed. It stays in the cost. The amount you paid does not change.';
+                }
+            }
+
             function syncComputer() {
                 var isComputer = categoryEl && categoryEl.value === 'computer';
                 if (computerGuide) computerGuide.style.display = isComputer ? 'block' : 'none';
+                syncMeal();
                 if (!isComputer || !computerSchedule || !amountElEarly) return;
                 var cost = parseFloat(amountElEarly.value) || 0;
                 var gross = parseFloat(computerGross && computerGross.value) || 0;
@@ -405,6 +431,7 @@
                         if (vatLabel) vatLabel.textContent = 'Supplier VAT (€)';
                         hint.textContent = 'Maltese supplier invoice VAT, if any. Leave €0 for US SaaS with no VAT.';
                         preview.style.display = 'none';
+                        syncMeal();
                     }
                 }
                 rcEl.addEventListener('change', function () {

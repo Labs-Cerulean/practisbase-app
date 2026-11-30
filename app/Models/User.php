@@ -181,7 +181,7 @@ class User extends Authenticatable
 
         $row = Expense::where('user_id', $this->id)
             ->whereYear('expense_date', $year)
-            ->selectRaw('COALESCE(SUM(amount), 0) as ex_vat, COALESCE(SUM(vat_amount), 0) as input_vat')
+            ->selectRaw("COALESCE(SUM(CASE WHEN category = 'meals' THEN amount + vat_amount ELSE amount END), 0) as ex_vat, COALESCE(SUM(CASE WHEN category = 'meals' THEN 0 ELSE vat_amount END), 0) as input_vat")
             ->first();
 
         $ledgerExVat = (float) ($row->ex_vat ?? 0);

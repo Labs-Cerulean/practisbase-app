@@ -117,7 +117,7 @@ class CompanyVatReturn
             })
             ->whereDate('expense_date', '>=', $from->toDateString())
             ->whereDate('expense_date', '<=', $to->toDateString())
-            ->get(['amount', 'vat_amount', 'is_reverse_charge']);
+            ->get(['amount', 'vat_amount', 'is_reverse_charge', 'category']);
         $openRfps = CompanyInvoice::query()
             ->where('user_id', $userId)
             ->where('type', 'rfp')
@@ -129,7 +129,13 @@ class CompanyVatReturn
         $localInput = 0.0;
         $reverseNet = 0.0;
         $reverseVat = 0.0;
+        $blockedMealVat = 0.0;
         foreach ($expenses as $expense) {
+            if (CompanyExpense::blocksInputVat((string) $expense->category)) {
+                $blockedMealVat = round($blockedMealVat + max(0, (float) $expense->vat_amount), 2);
+
+                continue;
+            }
             if ($expense->is_reverse_charge) {
                 $reverseNet = round($reverseNet + (float) $expense->amount, 2);
                 $reverseVat = round($reverseVat + (float) $expense->vat_amount, 2);
@@ -165,6 +171,7 @@ class CompanyVatReturn
             'sales_count' => $sales->count(),
             'credit_count' => $credits->count(),
             'expense_count' => $expenses->count(),
+            'blocked_meal_vat' => $blockedMealVat,
         ]);
     }
 
@@ -250,7 +257,7 @@ class CompanyVatReturn
         return [
             'Tax invoices you issued in this period. Download each PDF from Invoices. These are the sales on the return.',
             'Credit notes issued in this period. They reduce the sales and the output VAT.',
-            'Supplier invoices that show Maltese VAT, saved under Expenses, and the proof of payment when you have it.',
+            'Supplier invoices that show Maltese VAT, saved under Expenses, and the proof of payment when you have it. Meals are not in that input VAT. Tenth Schedule item 3 blocks the VAT on client hospitality and on entertainment of employees and officers, and that VAT stays in the cost.',
             'Foreign invoices where you self-charged VAT (reverse charge). The VAT is declared as output and claimed back as input.',
             'Proformas are not part of the return. They carry no VAT until they become tax invoices.',
             'You type the figures on the MTCA site with your e-ID. You do not normally upload every invoice with the return. Keep this pack. VAT records are kept for six years.',
