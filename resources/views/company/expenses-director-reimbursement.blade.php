@@ -11,10 +11,6 @@
                     Attach the PDF. Type a short description, the date the company pays the director, and the amount.
                     The PDF holds the bill detail, so you do not retype it. This posts one general cost the director paid, with no VAT split, then one refund for that amount.
                 </p>
-                <p style="margin: 0.55rem 0 0; color: var(--text-muted); font-size: 0.85rem; line-height: 1.45;">
-                    The August–November 2026 office sheet stays on
-                    <a href="/company/expenses/office-reimbursement" style="color: var(--primary-cerulean); font-weight: 600;">Office reimbursement</a>.
-                </p>
             </div>
             <a href="/company/expenses" style="color: var(--text-muted); font-weight: 600; font-size: 0.85rem; text-decoration: none;">Back to expenses</a>
         </div>

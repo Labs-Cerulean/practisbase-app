@@ -12,7 +12,6 @@ use App\Models\CompanyProfile;
 use App\Models\User;
 use App\Support\CompanyLedger;
 use App\Support\FiscalYearGuard;
-use App\Support\OfficeReimbursementClaim;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -68,6 +67,8 @@ class DirectorReimbursementTest extends TestCase
         $desk = $this->actingAs($user)->get('/company/expenses');
         $desk->assertOk();
         $desk->assertSee('/company/expenses/director-reimbursement', false);
+        $desk->assertDontSee('/company/expenses/office-reimbursement', false);
+        $desk->assertDontSee('Office reimbursement');
 
         $this->actingAs($user)->post('/company/expenses/director-reimbursement', [
             'description' => 'November bills',
@@ -203,30 +204,48 @@ class DirectorReimbursementTest extends TestCase
         $this->assertSame(0, CompanyExpensePayment::where('user_id', 1)->count());
     }
 
-    public function test_the_august_november_office_page_still_posts_74_86(): void
+    public function test_the_preloaded_office_sheet_is_gone_and_the_blank_form_still_posts(): void
     {
         $user = $this->companyUser(1, 'Nicholas');
         $this->profileFor(1);
 
-        $page = $this->actingAs($user)->get('/company/expenses/office-reimbursement');
+        $old = $this->actingAs($user)->get('/company/expenses/office-reimbursement');
+        $old->assertRedirect('/company/expenses/director-reimbursement');
+
+        $page = $this->actingAs($user)->followingRedirects()->get('/company/expenses/office-reimbursement');
         $page->assertOk();
-        $page->assertSee('€74.86');
-        $page->assertSee('44224956');
-        $page->assertSee(OfficeReimbursementClaim::REFERENCE);
+        $page->assertSee('name="description"', false);
+        $page->assertSee('name="paid_on"', false);
+        $page->assertSee('name="amount"', false);
+        $page->assertSee('name="_token"', false);
+        $this->assertMatchesRegularExpression('/<input[^>]*name="receipt"[^>]*required/', $page->getContent());
+        $page->assertDontSee('name="supplier"', false);
+        $page->assertDontSee('name="category"', false);
+        $page->assertDontSee('name="vat_amount"', false);
+        $page->assertDontSee('€74.86');
+        $page->assertDontSee('€374.28');
+        $page->assertDontSee('44224956');
+        $page->assertDontSee('103054668');
+        $page->assertDontSee('AT0750676');
+        $page->assertDontSee('This page is only that sheet');
+        $page->assertDontSee('Summary on the sheet');
+        $page->assertDontSee('Bills on the sheet');
+        $page->assertDontSee('Home office utilities');
 
         $this->actingAs($user)->post('/company/expenses/office-reimbursement', [
             'paid_on' => '2026-11-30',
-        ])->assertRedirect('/company/expenses');
+        ])->assertRedirect('/company/expenses/director-reimbursement');
+        $this->assertSame(0, CompanyExpense::where('user_id', 1)->count());
+        $this->assertSame(0, CompanyExpensePayment::where('user_id', 1)->count());
+
+        $this->actingAs($user)->post('/company/expenses/director-reimbursement', $this->claim('2026-11-20'))
+            ->assertRedirect('/company/expenses');
 
         $rows = CompanyExpense::where('user_id', 1)->get();
-        $this->assertCount(9, $rows);
-        $this->assertSame(74.86, round((float) $rows->sum('amount'), 2));
-        $this->assertSame(0.0, round((float) $rows->sum('vat_amount'), 2));
-        $this->assertSame(OfficeReimbursementClaim::REIMBURSABLE_TOTAL, 74.86);
-        $payment = CompanyExpensePayment::where('user_id', 1)->firstOrFail();
-        $this->assertSame(74.86, round((float) $payment->amount, 2));
-        $this->assertSame(OfficeReimbursementClaim::REFERENCE, $payment->reference);
-        $this->assertSame(9, CompanyExpense::where('user_id', 1)->where('company_expense_payment_id', $payment->id)->count());
+        $this->assertCount(1, $rows);
+        $this->assertSame('18.50', number_format((float) $rows->first()->amount, 2, '.', ''));
+        $this->assertSame('0.00', number_format((float) $rows->first()->vat_amount, 2, '.', ''));
+        $this->assertSame(1, CompanyExpensePayment::where('user_id', 1)->count());
     }
 
     /**

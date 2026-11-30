@@ -5,7 +5,6 @@ namespace Tests\Feature;
 use App\Models\CompanyBankStatementLine;
 use App\Models\CompanyBooksLock;
 use App\Models\CompanyExpense;
-use App\Models\CompanyExpensePayment;
 use App\Models\CompanyGlAccount;
 use App\Models\CompanyInvoice;
 use App\Models\CompanyJournalEntry;
@@ -17,10 +16,7 @@ use App\Support\CompanyLedger;
 use App\Support\CompanyVatReturn;
 use App\Support\ExpenseTreatment;
 use App\Support\FiscalYearGuard;
-use App\Support\OfficeReimbursementClaim;
-use App\Support\PdfPlainText;
 use App\Support\VatPeriodSummary;
-use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -329,139 +325,32 @@ class MealVatTest extends TestCase
         $this->assertSame('software', $computer->fresh()->category);
     }
 
-    public function test_the_office_reimbursement_sheet_posts_its_lines_and_refunds_the_director(): void
+    public function test_the_preloaded_office_sheet_is_not_a_posting_surface(): void
     {
         $user = $this->companyUser(1, 'Nicholas');
         $this->companyUser(2, 'Someone else');
         $this->profileFor(1);
 
-        $gross = 0.0;
-        $reimbursable = 0.0;
-        foreach (OfficeReimbursementClaim::lines() as $line) {
-            $gross += $line['gross'];
-            $reimbursable += $line['reimbursable'];
-            $this->assertSame(round($line['gross'] * 0.20, 2), $line['reimbursable']);
-        }
-        $this->assertSame(OfficeReimbursementClaim::GROSS_TOTAL, round($gross, 2));
-        $this->assertSame(OfficeReimbursementClaim::REIMBURSABLE_TOTAL, round($reimbursable, 2));
-        $summary = 0.0;
-        foreach (OfficeReimbursementClaim::summaries() as $row) {
-            $summary += $row['reimbursable'];
-        }
-        $this->assertSame(74.86, round($summary, 2));
-
-        $page = $this->actingAs($user)->get('/company/expenses/office-reimbursement');
+        $page = $this->actingAs($user)->followingRedirects()->get('/company/expenses/office-reimbursement');
         $page->assertOk();
-        $page->assertSee('44224956');
-        $page->assertSee('103054668');
-        $page->assertSee('AT0750676');
-        $page->assertSee('€74.86');
-        $page->assertSee('GO plc — Internet (Acc: 41117188)', false);
-        $page->assertSee('End of July to End of September');
-        $page->assertSee(OfficeReimbursementClaim::REFERENCE);
-        $this->assertDoesNotMatchRegularExpression('/<input[^>]*name="receipt"[^>]*required/', $page->getContent());
-
-        $this->actingAs($user)->post('/company/expenses/office-reimbursement', [
-            'paid_on' => '2026-11-01',
-        ])->assertSessionHasErrors('paid_on');
-        $this->assertSame(0, CompanyExpense::where('user_id', 1)->count());
-
-        $this->actingAs($user)->post('/company/expenses/office-reimbursement', [
-            'paid_on' => '2026-12-01',
-        ])->assertSessionHasErrors('paid_on');
-
-        Carbon::setTestNow('2026-10-31');
-        $this->actingAs($user)->post('/company/expenses/office-reimbursement', [
-            'paid_on' => '2026-10-31',
-        ])->assertSessionHasErrors('paid_on');
-        Carbon::setTestNow('2026-11-30');
-        $this->assertSame(0, CompanyExpense::where('user_id', 1)->count());
+        $page->assertDontSee('44224956');
+        $page->assertDontSee('103054668');
+        $page->assertDontSee('AT0750676');
+        $page->assertDontSee('€74.86');
+        $page->assertDontSee('€374.28');
+        $page->assertDontSee('GO plc — Internet (Acc: 41117188)', false);
+        $page->assertDontSee('End of July to End of September');
+        $page->assertDontSee('This page is only that sheet');
+        $page->assertDontSee('Summary on the sheet');
+        $page->assertDontSee('Bills on the sheet');
+        $page->assertSee('name="description"', false);
+        $page->assertSee('name="amount"', false);
 
         $this->actingAs($user)->post('/company/expenses/office-reimbursement', [
             'paid_on' => '2026-11-30',
-            'receipt' => UploadedFile::fake()->createWithContent('other.pdf', $this->miniPdf('not the sheet')),
-        ])->assertSessionHasErrors('receipt');
+        ])->assertRedirect('/company/expenses/director-reimbursement');
         $this->assertSame(0, CompanyExpense::where('user_id', 1)->count());
-
-        $real = '/cursor/stores/bc-055428f9-9b58-46c6-99c8-8717d08bc5aa/media/cerulean-office-reimbursement-aug-nov-2026.pdf';
-        $pdf = is_file($real)
-            ? file_get_contents($real)
-            : $this->miniPdf('HOME OFFICE EXPENSE REIMBURSEMENT Cerulean 74.86 44224956 103054668 104636088 AT0738893');
-        $this->assertTrue(OfficeReimbursementClaim::matchesSheet(PdfPlainText::fromBinary($pdf)));
-
-        $this->actingAs($user)->post('/company/expenses/office-reimbursement', [
-            'paid_on' => '2026-11-30',
-            'receipt' => UploadedFile::fake()->createWithContent('cerulean-office-reimbursement-aug-nov-2026.pdf', $pdf),
-        ])->assertRedirect('/company/expenses');
-
-        $rows = CompanyExpense::where('user_id', 1)->orderBy('id')->get();
-        $this->assertCount(9, $rows);
         $this->assertSame(0, CompanyExpense::where('user_id', 2)->count());
-        $this->assertSame(74.86, round((float) $rows->sum('amount'), 2));
-        $this->assertSame(0.0, round((float) $rows->sum('vat_amount'), 2));
-        $receipt = null;
-        foreach (OfficeReimbursementClaim::lines() as $line) {
-            $row = $rows->firstWhere('supplier_invoice_number', $line['invoice_number']);
-            $this->assertNotNull($row, $line['invoice_number']);
-            $this->assertSame($line['expense_date'], $row->expense_date->format('Y-m-d'));
-            $this->assertSame($line['reimbursable'], (float) $row->amount);
-            $this->assertSame('office', $row->category);
-            $this->assertSame('director', $row->funded_by);
-            $this->assertSame(1, (int) $row->user_id);
-            $this->assertStringContainsString($line['description'], $row->description);
-            $this->assertStringContainsString(number_format($line['gross'], 2, '.', ''), $row->description);
-            $this->assertNotNull($row->receipt_path);
-            $receipt = $row->receipt_path;
-            $this->assertSame(0.0, $this->amountOn($row, '1200', 'debit'));
-            $this->assertSame($line['reimbursable'], $this->amountOn($row, '6030', 'debit'));
-        }
-        $this->assertSame(1, $rows->pluck('receipt_path')->unique()->count());
-
-        $payment = CompanyExpensePayment::where('user_id', 1)->firstOrFail();
-        $this->assertSame('2026-11-30', $payment->paid_on->format('Y-m-d'));
-        $this->assertSame(74.86, (float) $payment->amount);
-        $this->assertSame(OfficeReimbursementClaim::REFERENCE, $payment->reference);
-        $this->assertSame(CompanyExpensePayment::KIND_DIRECTOR, $payment->kind);
-        $this->assertNull($payment->proof_path);
-        $this->assertSame(9, CompanyExpense::where('user_id', 1)->where('company_expense_payment_id', $payment->id)->count());
-        $this->assertNull(CompanyProfile::where('user_id', 1)->value('vat_number'));
-        $this->assertSame('MT12826209', DB::table('company_suppliers')->where('user_id', 1)->where('name', 'GO plc')->value('vat_number'));
-        $this->assertNull(DB::table('company_suppliers')->where('user_id', 1)->where('name', 'ARMS Ltd')->value('vat_number'));
-
-        $return = $this->vatReturn(1);
-        $this->assertSame(0.0, $return['local_input_vat']);
-        $this->assertSame(0.0, $return['input_vat']);
-
-        $served = $this->actingAs($user)->get('/company/expenses/'.$rows->first()->id.'/receipt');
-        $served->assertOk();
-        $this->assertSame($pdf, $served->streamedContent());
-        $this->actingAs($this->user(2))->get('/company/expenses/'.$rows->first()->id.'/receipt')->assertNotFound();
-
-        $this->actingAs($user)->post('/company/expenses/office-reimbursement', [
-            'paid_on' => '2026-11-30',
-        ])->assertSessionHasErrors('receipt');
-        $this->assertSame(9, CompanyExpense::where('user_id', 1)->count());
-        $this->assertSame($receipt, $rows->first()->fresh()->receipt_path);
-
-        CompanyExpense::where('user_id', 1)->delete();
-        CompanyExpensePayment::where('user_id', 1)->delete();
-        $this->closeYear(1, 2026);
-        $this->forgetGuards();
-        $this->actingAs($user)->post('/company/expenses/office-reimbursement', [
-            'paid_on' => '2026-11-30',
-        ])->assertSessionHasErrors('books');
-        $this->assertSame(0, CompanyExpense::where('user_id', 1)->count());
-
-        DB::table('fiscal_years')->delete();
-        $this->forgetGuards();
-        CompanyBooksLock::create([
-            'user_id' => 1,
-            'locked_through' => '2026-11-30',
-        ]);
-        $this->actingAs($user)->post('/company/expenses/office-reimbursement', [
-            'paid_on' => '2026-11-30',
-        ])->assertSessionHasErrors('books');
-        $this->assertSame(0, CompanyExpense::where('user_id', 1)->count());
     }
 
     public function test_the_sole_trader_article_10_worksheet_does_not_reclaim_meal_vat(): void
@@ -601,32 +490,6 @@ class MealVatTest extends TestCase
             true,
             true
         );
-    }
-
-    private function miniPdf(string $text): string
-    {
-        $stream = 'BT /F1 12 Tf 20 100 Td ('.$text.') Tj ET';
-        $objects = [
-            '<< /Type /Catalog /Pages 2 0 R >>',
-            '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
-            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
-            '<< /Length '.strlen($stream)." >>\nstream\n".$stream."\nendstream",
-            '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-        ];
-        $pdf = "%PDF-1.4\n";
-        $offsets = [0];
-        foreach ($objects as $i => $body) {
-            $offsets[] = strlen($pdf);
-            $pdf .= ($i + 1)." 0 obj\n".$body."\nendobj\n";
-        }
-        $xref = strlen($pdf);
-        $pdf .= "xref\n0 ".(count($objects) + 1)."\n0000000000 65535 f \n";
-        for ($i = 1; $i <= count($objects); $i++) {
-            $pdf .= sprintf("%010d 00000 n \n", $offsets[$i]);
-        }
-        $pdf .= "trailer\n<< /Size ".(count($objects) + 1)." /Root 1 0 R >>\nstartxref\n".$xref."\n%%EOF\n";
-
-        return $pdf;
     }
 
     private function user(int $id): User

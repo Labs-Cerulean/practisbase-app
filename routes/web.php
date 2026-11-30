@@ -519,8 +519,7 @@ Route::middleware(['auth', 'terms', 'verified', 'onboarded', 'company_shell'])->
 
         Route::get('/expenses', [CompanyExpenseController::class, 'index']);
         Route::get('/expenses/create', [CompanyExpenseController::class, 'create']);
-        Route::get('/expenses/office-reimbursement', [CompanyExpenseController::class, 'officeReimbursement']);
-        Route::post('/expenses/office-reimbursement', [CompanyExpenseController::class, 'storeOfficeReimbursement']);
+        Route::match(['get', 'post'], '/expenses/office-reimbursement', [CompanyExpenseController::class, 'officeReimbursement']);
         Route::get('/expenses/director-reimbursement', [CompanyExpenseController::class, 'directorReimbursement']);
         Route::post('/expenses/director-reimbursement', [CompanyExpenseController::class, 'storeDirectorReimbursement']);
         Route::post('/expenses/intake', [CompanyExpenseController::class, 'intake']);
