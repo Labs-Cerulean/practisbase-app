@@ -24,20 +24,22 @@
         $proofUrl = '/company/expenses/payments/'.$expense->payment->id.'/proof';
     }
     $hasFile = $receiptUrl || $proofUrl;
+    $partyName = \App\Support\DirectorReimbursement::partyName($expense, $directorName ?? '');
+    $missingSupplier = \App\Support\DirectorReimbursement::warnsMissingSupplier($expense);
 @endphp
 <details class="expense-fold" data-expense-line data-drop-url="/company/expenses/{{ $expense->id }}/receipt" style="background: {{ $expense->isReversed() ? '#f8fafc' : 'white' }}; border: 1px solid var(--border-light); border-radius: var(--radius-md);">
     <summary style="display: flex; justify-content: space-between; gap: 0.75rem; align-items: center; padding: 0.7rem 0.85rem; cursor: pointer;">
         <span class="fold-mark" aria-hidden="true" style="color: var(--text-muted); font-size: 0.75rem; flex: 0 0 auto;">▸</span>
         <span style="min-width: 0; flex: 1;">
             <span style="display: block; font-weight: 700; color: var(--primary-navy); font-size: 0.92rem;">
-                {{ $expense->supplier->name ?? 'No supplier' }}
+                {{ $partyName }}
                 @if($expense->isOwedToDirector())
                     <span style="margin-left: 0.3rem; font-size: 0.65rem; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase; color: #92400e; background: #fffbeb; border: 1px solid #fde68a; border-radius: var(--radius-md); padding: 0.1rem 0.35rem; vertical-align: middle;">Owed</span>
                 @endif
                 @if($expense->isAwaitingSupplierPayment())
                     <span style="margin-left: 0.3rem; font-size: 0.65rem; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase; color: #92400e; background: #fffbeb; border: 1px solid #fde68a; border-radius: var(--radius-md); padding: 0.1rem 0.35rem; vertical-align: middle;">To pay</span>
                 @endif
-                @if(!$expense->supplier && !$expense->isReversed())
+                @if($missingSupplier)
                     <span style="margin-left: 0.3rem; font-size: 0.65rem; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase; color: #92400e; background: #fffbeb; border: 1px solid #fde68a; border-radius: var(--radius-md); padding: 0.1rem 0.35rem; vertical-align: middle;">No supplier</span>
                 @endif
                 @if($expense->isReversed())
@@ -165,7 +167,7 @@
                 <button type="submit" style="font-size: 0.8rem; font-weight: 600; background: var(--primary-navy); color: white; border: none; border-radius: var(--radius-md); padding: 0.4rem 0.7rem; cursor: pointer;">Save correction</button>
                 <span data-date-note style="flex-basis: 100%; font-size: 0.75rem; color: var(--text-muted);">A locked year cannot be changed. The date cannot be after today or after 31 December 2026. Changing the category rewrites this expense's account. A meal keeps the VAT in the cost. The amount, who paid, and the receipt stay.</span>
             </form>
-            @if(!$expense->isReversed() && !$expense->supplier && $suppliers->isNotEmpty())
+            @if($missingSupplier && $suppliers->isNotEmpty())
                 <form method="POST" action="/company/expenses/{{ $expense->id }}/supplier" style="display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center;">
                     @csrf
                     <select name="company_supplier_id" required style="padding: 0.35rem 0.5rem; border: 1px solid var(--border-light); border-radius: var(--radius-md); font-size: 0.8rem; background: white;">
