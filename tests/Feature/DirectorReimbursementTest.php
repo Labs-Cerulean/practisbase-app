@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Models\ClinicalAttachment;
+use App\Models\ClinicalLibraryDocument;
 use App\Models\CompanyBooksLock;
 use App\Models\CompanyExpense;
 use App\Models\CompanyExpensePayment;
@@ -9,19 +11,18 @@ use App\Models\CompanyGlAccount;
 use App\Models\CompanyJournalEntry;
 use App\Models\CompanyJournalLine;
 use App\Models\CompanyProfile;
+use App\Models\CompanySupplier;
 use App\Models\User;
-use App\Models\ClinicalAttachment;
-use App\Models\ClinicalLibraryDocument;
 use App\Support\CompanyLedger;
 use App\Support\DirectorReimbursement;
 use App\Support\FiscalYearGuard;
-use Symfony\Component\Process\Process;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use ReflectionClass;
+use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
 class DirectorReimbursementTest extends TestCase
@@ -116,7 +117,10 @@ class DirectorReimbursementTest extends TestCase
         $this->assertSame('November bills', $expense->description);
         $this->assertSame('general', $expense->category);
         $this->assertSame('director', $expense->funded_by);
-        $this->assertNull($expense->company_supplier_id);
+        $director = CompanySupplier::where('user_id', 1)->where('id', $expense->company_supplier_id)->firstOrFail();
+        $this->assertSame('Nicholas', $director->name);
+        $this->assertNull($director->vat_number);
+        $this->assertSame(0, CompanySupplier::where('user_id', 2)->count());
         $this->assertSame('18.50', number_format((float) $expense->amount, 2, '.', ''));
         $this->assertSame('0.00', number_format((float) $expense->vat_amount, 2, '.', ''));
         $this->assertFalse((bool) $expense->is_reverse_charge);
@@ -138,6 +142,13 @@ class DirectorReimbursementTest extends TestCase
         $this->assertSame(18.50, $this->refundAmount(1, $payment->id, '2300', 'debit'));
         $this->assertSame(18.50, $this->refundAmount(1, $payment->id, '1000', 'credit'));
         $this->assertSame(0, CompanyJournalEntry::where('user_id', 2)->count());
+
+        $list = $this->actingAs($user)->get('/company/expenses');
+        $list->assertOk();
+        $list->assertSee('Nicholas', false);
+        $list->assertSee('November bills', false);
+        $list->assertDontSee('No supplier', false);
+        $list->assertDontSee('not on a supplier', false);
 
         $served = $this->actingAs($user)->get('/company/expenses/'.$expense->id.'/receipt');
         $served->assertOk();
@@ -176,6 +187,12 @@ class DirectorReimbursementTest extends TestCase
         $this->assertSame('10.00', number_format((float) CompanyExpense::where('user_id', 1)->value('amount'), 2, '.', ''));
         $this->assertSame(1, CompanyExpense::where('user_id', 2)->count());
         $this->assertSame('Someone else', CompanyExpense::where('user_id', 2)->value('description'));
+        $ownSupplier = CompanySupplier::where('user_id', 1)->firstOrFail();
+        $theirSupplier = CompanySupplier::where('user_id', 2)->firstOrFail();
+        $this->assertSame('Nicholas', $ownSupplier->name);
+        $this->assertSame('Someone else', $theirSupplier->name);
+        $this->assertSame((int) $ownSupplier->id, (int) CompanyExpense::where('user_id', 1)->value('company_supplier_id'));
+        $this->assertSame((int) $theirSupplier->id, (int) CompanyExpense::where('user_id', 2)->value('company_supplier_id'));
         $this->assertSame(1, CompanyExpensePayment::where('user_id', 1)->count());
         $this->assertSame(1, CompanyExpensePayment::where('user_id', 2)->count());
     }
@@ -201,6 +218,162 @@ class DirectorReimbursementTest extends TestCase
         $this->actingAs($user)->post('/company/expenses/director-reimbursement', $this->claim('2026-11-20'))
             ->assertSessionHasErrors('books');
         $this->assertSame(0, CompanyExpense::where('user_id', 1)->count());
+    }
+
+    public function test_a_saved_reimbursement_is_allocated_when_the_list_or_chart_is_read(): void
+    {
+        $user = $this->companyUser(1, '  Nicholas  ');
+        $this->companyUser(2, 'Someone else');
+        $this->profileFor(1);
+        $this->profileFor(2);
+        $this->assertSame('Nicholas', DirectorReimbursement::labelFor('  Nicholas  '));
+        $this->assertSame('Director', DirectorReimbursement::labelFor('   '));
+
+        $trade = CompanySupplier::create([
+            'user_id' => 1,
+            'name' => 'Google Ireland Limited',
+            'vat_number' => 'IE6388047V',
+        ]);
+        $bare = CompanyExpense::create([
+            'user_id' => 1,
+            'company_supplier_id' => null,
+            'expense_date' => '2026-11-18',
+            'category' => 'software',
+            'description' => 'Hosting with no supplier',
+            'amount' => 12.00,
+            'vat_amount' => 0,
+            'funded_by' => 'company',
+            'receipt_path' => 'tenants/1/company/receipts/hosting.pdf',
+        ]);
+        $saved = $this->savedReimbursement(1, 'November bills', '2026-11-20', 18.50);
+        $other = $this->savedReimbursement(2, 'Other director', '2026-11-21', 4.00);
+        $this->assertSame(0, CompanyJournalEntry::count());
+
+        $page = $this->actingAs($user)->get('/company/expenses?year=2026');
+        $page->assertOk();
+        $page->assertSee('Nicholas', false);
+        $page->assertSee('November bills', false);
+        $page->assertSee('Hosting with no supplier', false);
+        $page->assertSee('No supplier', false);
+        $page->assertSee('1 expense is not on a supplier yet', false);
+        $page->assertDontSee('Other director', false);
+
+        $saved->refresh();
+        $bare->refresh();
+        $other->refresh();
+        $this->assertSame('18.50', number_format((float) $saved->amount, 2, '.', ''));
+        $this->assertSame('0.00', number_format((float) $saved->vat_amount, 2, '.', ''));
+        $this->assertSame('2026-11-20', $saved->expense_date->format('Y-m-d'));
+        $this->assertSame('2026-11-20', $saved->director_refunded_at->format('Y-m-d'));
+        $this->assertSame('November bills', $saved->refund_reference);
+        $this->assertNotSame((int) $trade->id, (int) $saved->company_supplier_id);
+        $director = CompanySupplier::where('user_id', 1)->where('id', $saved->company_supplier_id)->firstOrFail();
+        $this->assertSame('Nicholas', $director->name);
+        $this->assertNull($director->vat_number);
+        $this->assertNull($bare->company_supplier_id);
+        $this->assertSame('12.00', number_format((float) $bare->amount, 2, '.', ''));
+        $this->assertNull($other->company_supplier_id);
+        $this->assertSame(0, CompanyJournalEntry::count());
+        $this->assertSame('18.50', number_format((float) CompanyExpensePayment::where('user_id', 1)->value('amount'), 2, '.', ''));
+
+        $again = $this->savedReimbursement(1, 'Chart read', '2026-11-22', 6.00);
+        $this->forgetGuards();
+        $this->actingAs($user)->get('/company/accounts/chart')->assertOk();
+        $again->refresh();
+        $this->assertSame((int) $director->id, (int) $again->company_supplier_id);
+        $this->assertSame('6.00', number_format((float) $again->amount, 2, '.', ''));
+        $this->assertSame('0.00', number_format((float) $again->vat_amount, 2, '.', ''));
+        $this->assertSame('2026-11-22', $again->expense_date->format('Y-m-d'));
+        $this->assertSame('2026-11-22', $again->director_refunded_at->format('Y-m-d'));
+        $this->assertSame(0, CompanyJournalEntry::count());
+        $this->assertNull($other->fresh()->company_supplier_id);
+    }
+
+    public function test_a_reimbursement_is_not_attached_to_a_trade_supplier_with_the_directors_name(): void
+    {
+        $user = $this->companyUser(1, 'Nicholas');
+        $this->profileFor(1);
+        $trade = CompanySupplier::create([
+            'user_id' => 1,
+            'name' => 'Nicholas',
+            'vat_number' => 'IE6388047V',
+        ]);
+        CompanyExpense::create([
+            'user_id' => 1,
+            'company_supplier_id' => $trade->id,
+            'expense_date' => '2026-11-02',
+            'category' => 'software',
+            'description' => 'Cursor subscription',
+            'amount' => 20,
+            'vat_amount' => 0,
+            'funded_by' => 'company',
+        ]);
+        $saved = $this->savedReimbursement(1, 'November bills', '2026-11-20', 18.50);
+
+        $page = $this->actingAs($user)->get('/company/expenses');
+        $page->assertOk();
+        $page->assertSee('Nicholas (director)', false);
+        $page->assertSee('Cursor subscription', false);
+        $page->assertDontSee('No supplier', false);
+
+        $saved->refresh();
+        $this->assertNotSame((int) $trade->id, (int) $saved->company_supplier_id);
+        $director = CompanySupplier::where('user_id', 1)->where('id', $saved->company_supplier_id)->firstOrFail();
+        $this->assertSame('Nicholas (director)', $director->name);
+        $this->assertNull($director->vat_number);
+        $this->assertSame((int) $trade->id, (int) CompanyExpense::where('user_id', 1)->where('description', 'Cursor subscription')->value('company_supplier_id'));
+        $this->assertSame(0, CompanyJournalEntry::count());
+
+        $plain = CompanySupplier::create([
+            'user_id' => 1,
+            'name' => 'Nicholas (director)',
+        ]);
+        CompanyExpense::create([
+            'user_id' => 1,
+            'company_supplier_id' => $plain->id,
+            'expense_date' => '2026-11-03',
+            'category' => 'software',
+            'description' => 'A bill with no VAT number',
+            'amount' => 9,
+            'vat_amount' => 0,
+            'funded_by' => 'company',
+        ]);
+        $second = $this->savedReimbursement(1, 'December bills', '2026-11-25', 7.25);
+        $this->actingAs($user)->get('/company/expenses')->assertOk();
+        $second->refresh();
+        $this->assertNotSame((int) $plain->id, (int) $second->company_supplier_id);
+        $this->assertNotSame((int) $trade->id, (int) $second->company_supplier_id);
+        $kept = CompanySupplier::where('user_id', 1)->where('id', $second->company_supplier_id)->firstOrFail();
+        $this->assertSame('Nicholas — director reimbursement', $kept->name);
+        $this->assertNull($kept->vat_number);
+        $this->assertSame('7.25', number_format((float) $second->amount, 2, '.', ''));
+        $this->assertSame('0.00', number_format((float) $second->vat_amount, 2, '.', ''));
+    }
+
+    public function test_a_closed_year_shows_the_director_without_rewriting_the_reimbursement(): void
+    {
+        $user = $this->companyUser(1, 'Nicholas');
+        $this->profileFor(1);
+        $saved = $this->savedReimbursement(1, 'November bills', '2026-11-20', 18.50);
+        $this->closeYear(1, 2026);
+        $this->forgetGuards();
+
+        $page = $this->actingAs($user)->get('/company/expenses');
+        $page->assertOk();
+        $page->assertSee('Nicholas', false);
+        $page->assertSee('November bills', false);
+        $page->assertDontSee('No supplier', false);
+        $page->assertDontSee('not on a supplier', false);
+
+        $saved->refresh();
+        $this->assertNull($saved->company_supplier_id);
+        $this->assertSame('18.50', number_format((float) $saved->amount, 2, '.', ''));
+        $this->assertSame('0.00', number_format((float) $saved->vat_amount, 2, '.', ''));
+        $this->assertSame('2026-11-20', $saved->expense_date->format('Y-m-d'));
+        $this->assertSame('2026-11-20', $saved->director_refunded_at->format('Y-m-d'));
+        $this->assertSame('November bills', $saved->refund_reference);
+        $this->assertSame(0, CompanyJournalEntry::count());
+        $this->assertSame(0, CompanySupplier::where('user_id', 1)->count());
     }
 
     public function test_a_future_date_refuses_the_write(): void
@@ -487,6 +660,36 @@ class DirectorReimbursementTest extends TestCase
         $pdf .= "trailer\n<< /Size ".(count($objects) + 1)." /Root 1 0 R >>\nstartxref\n".$xref."\n%%EOF\n";
 
         return $pdf;
+    }
+
+    private function savedReimbursement(int $userId, string $description, string $paidOn, float $amount): CompanyExpense
+    {
+        $reference = mb_substr($description, 0, 120);
+        $payment = CompanyExpensePayment::create([
+            'user_id' => $userId,
+            'paid_on' => $paidOn,
+            'reference' => $reference,
+            'amount' => $amount,
+            'proof_path' => null,
+            'kind' => CompanyExpensePayment::KIND_DIRECTOR,
+        ]);
+
+        return CompanyExpense::create([
+            'user_id' => $userId,
+            'company_supplier_id' => null,
+            'company_expense_payment_id' => $payment->id,
+            'expense_date' => $paidOn,
+            'category' => 'general',
+            'description' => $description,
+            'supplier_invoice_number' => null,
+            'amount' => $amount,
+            'vat_amount' => 0,
+            'is_reverse_charge' => false,
+            'funded_by' => 'director',
+            'director_refunded_at' => $paidOn,
+            'refund_reference' => $reference,
+            'receipt_path' => 'tenants/'.$userId.'/company/receipts/saved.pdf',
+        ]);
     }
 
     private function companyUser(int $id, string $name): User

@@ -58,6 +58,8 @@ class CompanyLedger
             return;
         }
 
+        DirectorReimbursement::allocateOutstanding((int) $user->id, (string) $user->name);
+
         $definitions = CompanyChartOfAccounts::definitions();
         $codes = array_column($definitions, 'account_code');
         $existing = CompanyGlAccount::where('user_id', $user->id)

@@ -4,9 +4,11 @@ namespace App\Http\Controllers\Company;
 
 use App\Http\Controllers\Controller;
 use App\Models\CompanyExpense;
+use App\Models\CompanyExpensePayment;
 use App\Models\CompanySupplier;
 use App\Support\CompanyBooks;
 use App\Support\CompanyCorrectionGuard;
+use App\Support\DirectorReimbursement;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -21,13 +23,23 @@ class SupplierController extends Controller
         $profile = CompanyBooks::ensureProfile($user);
         $year = (int) $request->input('year', $profile->first_period_end->format('Y'));
 
+        DirectorReimbursement::allocateOutstanding((int) $user->id, (string) $user->name);
+
         $suppliers = CompanySupplier::where('user_id', $user->id)
             ->orderBy('name')
             ->get();
 
         $expenses = CompanyExpense::where('user_id', $user->id)
             ->whereYear('expense_date', $year)
-            ->get(['id', 'company_supplier_id', 'amount', 'vat_amount', 'is_reverse_charge', 'funded_by', 'reversed_at']);
+            ->get();
+
+        $paymentIds = $expenses->pluck('company_expense_payment_id')->filter()->unique()->values();
+        $payments = $paymentIds->isEmpty()
+            ? collect()
+            : CompanyExpensePayment::where('user_id', $user->id)
+                ->whereIn('id', $paymentIds->all())
+                ->get()
+                ->keyBy('id');
 
         $spend = [];
         $unassignedCount = 0;
@@ -36,7 +48,14 @@ class SupplierController extends Controller
             if ($expense->isReversed()) {
                 continue;
             }
+            $expense->setRelation(
+                'payment',
+                $expense->company_expense_payment_id ? $payments->get($expense->company_expense_payment_id) : null
+            );
             if (! $expense->company_supplier_id) {
+                if (DirectorReimbursement::isUnassignedReimbursement($expense)) {
+                    continue;
+                }
                 $unassignedCount++;
                 $unassignedCash += $expense->cashTotal();
 

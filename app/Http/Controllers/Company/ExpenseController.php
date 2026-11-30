@@ -106,7 +106,6 @@ class ExpenseController extends Controller
             ->orderByDesc('id')
             ->get();
 
-        $suppliersById = $suppliers->keyBy('id');
         $paymentIds = $expenses->pluck('company_expense_payment_id')->filter()->unique()->values();
         $payments = $paymentIds->isEmpty()
             ? collect()
@@ -116,12 +115,22 @@ class ExpenseController extends Controller
                 ->keyBy('id');
         foreach ($expenses as $expense) {
             $expense->setRelation(
-                'supplier',
-                $expense->company_supplier_id ? $suppliersById->get($expense->company_supplier_id) : null
-            );
-            $expense->setRelation(
                 'payment',
                 $expense->company_expense_payment_id ? $payments->get($expense->company_expense_payment_id) : null
+            );
+        }
+
+        $directorName = DirectorReimbursement::labelFor((string) $user->name);
+        $linkedDirector = DirectorReimbursement::allocateLoaded((int) $user->id, $expenses, $directorName);
+        if ($linkedDirector && ! $suppliers->firstWhere('id', $linkedDirector->id)) {
+            $suppliers->push($linkedDirector);
+            $suppliers = $suppliers->sortBy('name')->values();
+        }
+        $suppliersById = $suppliers->keyBy('id');
+        foreach ($expenses as $expense) {
+            $expense->setRelation(
+                'supplier',
+                $expense->company_supplier_id ? $suppliersById->get($expense->company_supplier_id) : null
             );
         }
 
@@ -151,7 +160,7 @@ class ExpenseController extends Controller
             ->filter(fn (CompanyExpense $expense) => $expense->is_reverse_charge && ! $expense->isReversed())
             ->sum(fn (CompanyExpense $expense) => $expense->reverseChargeVat());
 
-        $unassigned = $expenses->filter(fn (CompanyExpense $expense) => ! $expense->company_supplier_id && ! $expense->isReversed());
+        $unassigned = $expenses->filter(fn (CompanyExpense $expense) => DirectorReimbursement::warnsMissingSupplier($expense));
         $supplierRows = $suppliers->map(fn (CompanySupplier $supplier) => [
             'id' => $supplier->id,
             'name' => $supplier->name,
@@ -182,6 +191,7 @@ class ExpenseController extends Controller
             'profile' => $profile,
             'suppliers' => $suppliers,
             'supplierFilter' => $supplierFilter,
+            'directorName' => $directorName,
             'unassignedCount' => $unassigned->count(),
             'suggestions' => $suggestions,
             'suggestedCount' => count(array_filter($suggestions)),
@@ -552,6 +562,8 @@ class ExpenseController extends Controller
         $profile = CompanyBooks::ensureProfile($user);
         $year = (int) $request->input('year', $profile->first_period_end->format('Y'));
 
+        DirectorReimbursement::allocateOutstanding((int) $user->id, (string) $user->name);
+
         $suppliers = CompanySupplier::where('user_id', $user->id)->get();
         $rows = $suppliers->map(fn (CompanySupplier $supplier) => [
             'id' => $supplier->id,
@@ -565,8 +577,23 @@ class ExpenseController extends Controller
             ->whereNull('reversed_at')
             ->get();
 
+        $paymentIds = $expenses->pluck('company_expense_payment_id')->filter()->unique()->values();
+        $payments = $paymentIds->isEmpty()
+            ? collect()
+            : CompanyExpensePayment::where('user_id', $user->id)
+                ->whereIn('id', $paymentIds->all())
+                ->get()
+                ->keyBy('id');
+
         $plan = [];
         foreach ($expenses as $expense) {
+            $expense->setRelation(
+                'payment',
+                $expense->company_expense_payment_id ? $payments->get($expense->company_expense_payment_id) : null
+            );
+            if (DirectorReimbursement::isUnassignedReimbursement($expense)) {
+                continue;
+            }
             $supplierId = SupplierInvoiceReader::suggestSupplierId((string) $expense->description, $rows);
             if (! $supplierId || ! $suppliers->firstWhere('id', $supplierId)) {
                 continue;
