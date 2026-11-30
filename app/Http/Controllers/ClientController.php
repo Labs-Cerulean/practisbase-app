@@ -4,7 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Models\Client;
 use App\Models\Invoice;
+use App\Support\ChequeReceipt;
 use App\Support\ClientReceipt;
+use App\Support\FiscalYearGuard;
 use App\Support\TierPolicy;
 use Illuminate\Validation\ValidationException;
 use Illuminate\Http\Request;
@@ -171,13 +173,21 @@ class ClientController extends Controller
         $statement = $this->buildOpenStatement($documents);
         $history = $this->buildTransactionHistory($documents);
         $receiptPreview = ClientReceipt::preview($documents, (int) Auth::id());
+        $userId = (int) Auth::id();
+        $chequeJoin = ChequeReceipt::listJoinable(
+            $documents,
+            $userId,
+            'payments',
+            fn (Invoice $doc) => $doc->invoice_number,
+            fn (string $date) => FiscalYearGuard::isClosed($userId, FiscalYearGuard::yearFromDate($date)),
+        );
 
-        return view('clients.show', compact('client', 'statement', 'history', 'tab', 'receiptPreview'));
+        return view('clients.show', compact('client', 'statement', 'history', 'tab', 'receiptPreview', 'chequeJoin'));
     }
 
     public function recordReceipt(Request $request, Client $client)
     {
-        $this->authorizeClient($client);
+        $client = $this->ownedClient($client);
 
         if ($client->trashed()) {
             return redirect("/clients/{$client->id}")->withErrors([
@@ -188,7 +198,11 @@ class ClientController extends Controller
         $validated = $request->validate([
             'payment_date' => 'required|date|before_or_equal:today',
             'amount' => 'required|numeric|min:0.01',
+            'payment_method' => 'required|in:bank_transfer,cheque',
             'reference' => 'nullable|string|max:120',
+            'cheque_number' => 'required_if:payment_method,cheque|nullable|string|max:40',
+        ], [
+            'cheque_number.required_if' => 'A new cheque asks for the number.',
         ]);
 
         try {
@@ -198,6 +212,8 @@ class ClientController extends Controller
                 $validated['payment_date'],
                 round((float) $validated['amount'], 2),
                 $validated['reference'] ?? null,
+                $validated['payment_method'],
+                $validated['cheque_number'] ?? null,
             );
         } catch (ValidationException $e) {
             return back()->withErrors($e->errors())->withInput();
@@ -206,6 +222,44 @@ class ClientController extends Controller
         return redirect("/clients/{$client->id}")
             ->with('success', $receipt['message'])
             ->with('receipt', $receipt);
+    }
+
+    public function joinCheque(Request $request, Client $client)
+    {
+        $client = $this->ownedClient($client);
+
+        if ($client->trashed()) {
+            return redirect("/clients/{$client->id}?tab=history")->withErrors([
+                'archive' => 'Restore this client before joining a cheque.',
+            ]);
+        }
+
+        $validated = $request->validate([
+            'payment_ids' => 'required|array|min:2',
+            'payment_ids.*' => 'integer',
+        ], [
+            'payment_ids.min' => 'Select the payments that were one cheque.',
+            'payment_ids.required' => 'Select the payments that were one cheque.',
+        ]);
+
+        try {
+            $joined = ChequeReceipt::joinPractice(Auth::user(), $client, $validated['payment_ids']);
+        } catch (ValidationException $e) {
+            return back()->withErrors($e->errors())->withInput();
+        }
+
+        return redirect("/clients/{$client->id}?tab=history")
+            ->with('success', $joined['message']);
+    }
+
+    private function ownedClient(Client $client): Client
+    {
+        $owned = Client::where('user_id', Auth::id())->whereKey($client->id)->first();
+        if (! $owned) {
+            abort(404);
+        }
+
+        return $owned;
     }
 
     /**

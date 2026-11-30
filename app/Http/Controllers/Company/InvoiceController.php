@@ -9,9 +9,11 @@ use App\Models\CompanyJournalEntry;
 use App\Models\CompanyPayment;
 use App\Models\CompanyProfile;
 use App\Models\User;
+use App\Support\ChequeReceipt;
 use App\Support\CompanyBooks;
 use App\Support\CompanyClientStatement;
 use App\Support\CompanyLedger;
+use App\Support\FiscalYearGuard;
 use App\Support\ReceiptSplit;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
@@ -268,27 +270,44 @@ class InvoiceController extends Controller
         $validated = $request->validate([
             'payment_date' => 'required|date|before_or_equal:today',
             'amount' => 'required|numeric|min:0.01',
-            'payment_method' => 'required|in:bank_transfer,stripe,other',
+            'payment_method' => 'required|in:bank_transfer,stripe,other,cheque',
             'reference' => 'nullable|string|max:120',
+            'cheque_number' => 'required_if:payment_method,cheque|nullable|string|max:40',
+        ], [
+            'cheque_number.required_if' => 'A new cheque asks for the number.',
         ]);
 
         $paymentDate = $validated['payment_date'];
         $amount = round((float) $validated['amount'], 2);
-        $note = 'Client receipt';
-        if (filled($validated['reference'] ?? null)) {
-            $note .= ' · '.$validated['reference'];
-        }
 
         try {
+            $prepared = ChequeReceipt::prepareNew(
+                'company_payments',
+                $validated['payment_method'],
+                $validated['reference'] ?? null,
+                $validated['cheque_number'] ?? null,
+            );
             CompanyLedger::assertDateOpen($user->id, $paymentDate);
+            if ($lockError = FiscalYearGuard::ensureOpen($user->id, FiscalYearGuard::yearFromDate($paymentDate))) {
+                throw ValidationException::withMessages(['fiscal_error' => $lockError]);
+            }
         } catch (ValidationException $e) {
             return back()->withErrors($e->errors())->withInput();
         }
 
+        $sliceAttributes = ChequeReceipt::sliceAttributes(
+            'company_payments',
+            $prepared['method'],
+            $prepared['reference'],
+            $prepared['cheque_number'],
+            $prepared['cheque_number_status'],
+            $prepared['receipt_key'],
+        );
+
         $applied = [];
 
         try {
-            DB::transaction(function () use ($user, $profile, $model, $paymentDate, $amount, $note, $validated, &$applied) {
+            DB::transaction(function () use ($user, $profile, $model, $paymentDate, $amount, $sliceAttributes, &$applied) {
                 $documents = CompanyInvoice::query()
                     ->where('user_id', $user->id)
                     ->where('company_client_id', $model->id)
@@ -341,15 +360,13 @@ class InvoiceController extends Controller
                         ]);
                     }
 
-                    $payment = CompanyPayment::create([
+                    $payment = CompanyPayment::create(array_merge([
                         'user_id' => $user->id,
                         'company_invoice_id' => $document->id,
                         'amount' => $slice['amount'],
                         'payment_date' => $paymentDate,
-                        'payment_method' => $validated['payment_method'],
-                        'notes' => $note,
                         'is_transfer' => false,
-                    ]);
+                    ], $sliceAttributes));
 
                     CompanyLedger::postPayment($payment, $document);
 
@@ -397,9 +414,35 @@ class InvoiceController extends Controller
             ->with('receipt', [
                 'amount' => $amount,
                 'date' => $paymentDate,
-                'reference' => $validated['reference'] ?? null,
+                'reference' => $prepared['reference'],
+                'method' => $prepared['method'],
+                'cheque_number' => $prepared['cheque_number'],
+                'cheque_number_status' => $prepared['cheque_number_status'],
                 'lines' => $applied,
             ]);
+    }
+
+    public function joinCheque(Request $request, int $client)
+    {
+        $user = Auth::user();
+        $model = CompanyClient::where('user_id', $user->id)->where('id', $client)->firstOrFail();
+
+        $validated = $request->validate([
+            'payment_ids' => 'required|array|min:2',
+            'payment_ids.*' => 'integer',
+        ], [
+            'payment_ids.min' => 'Select the payments that were one cheque.',
+            'payment_ids.required' => 'Select the payments that were one cheque.',
+        ]);
+
+        try {
+            $joined = ChequeReceipt::joinCompany($user, $model, $validated['payment_ids']);
+        } catch (ValidationException $e) {
+            return back()->withErrors($e->errors())->withInput();
+        }
+
+        return redirect('/company/clients/'.$model->id.'?tab=history')
+            ->with('success', $joined['message']);
     }
 
     public function credit(int $document)
@@ -678,7 +721,7 @@ class InvoiceController extends Controller
                 ]);
             } else {
                 $payment->update(['amount' => round((float) $payment->amount - $take, 2)]);
-                CompanyPayment::create([
+                CompanyPayment::create(array_merge([
                     'user_id' => $user->id,
                     'company_invoice_id' => $invoice->id,
                     'amount' => $take,
@@ -686,7 +729,7 @@ class InvoiceController extends Controller
                     'payment_method' => $payment->payment_method,
                     'notes' => 'Split / reassigned from '.$locked->document_number,
                     'is_transfer' => false,
-                ]);
+                ], ChequeReceipt::carry('company_payments', $payment)));
             }
 
             CompanyLedger::postAdvanceToReceivable(
@@ -703,7 +746,9 @@ class InvoiceController extends Controller
             'status' => $applied >= $total ? 'paid' : ($applied > 0 ? 'partial' : 'unpaid'),
         ]);
 
-        $rfpRemaining = (float) CompanyPayment::where('company_invoice_id', $locked->id)->sum('amount');
+        $rfpRemaining = (float) CompanyPayment::where('user_id', $user->id)
+            ->where('company_invoice_id', $locked->id)
+            ->sum('amount');
         $locked->update([
             'amount_paid' => $rfpRemaining,
             'status' => 'converted',

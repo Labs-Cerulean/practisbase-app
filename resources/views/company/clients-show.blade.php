@@ -29,9 +29,25 @@
         </div>
     @endif
     @if(session('receipt'))
+        @php
+            $receipt = session('receipt');
+            $receiptLabel = '';
+            if (($receipt['method'] ?? null) === 'cheque' && ! empty($receipt['cheque_number'])) {
+                $receiptLabel = ' · Cheque '.$receipt['cheque_number'];
+            } elseif (($receipt['method'] ?? null) === 'bank_transfer') {
+                $receiptLabel = ' · Bank transfer';
+            } elseif (($receipt['method'] ?? null) === 'stripe') {
+                $receiptLabel = ' · Stripe';
+            } elseif (($receipt['method'] ?? null) === 'other') {
+                $receiptLabel = ' · Other';
+            }
+            if (! empty($receipt['reference'])) {
+                $receiptLabel .= ' · '.$receipt['reference'];
+            }
+        @endphp
         <div style="background: white; border: 1px solid var(--border-light); border-radius: var(--radius-lg); padding: 1.15rem 1.25rem; box-shadow: var(--shadow-sm); margin-bottom: 1rem;">
             <div style="font-size: 0.75rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; margin-bottom: 0.5rem;">Receipt</div>
-            <div style="font-weight: 700; color: var(--primary-navy); margin-bottom: 0.35rem;">€{{ number_format((float) session('receipt.amount'), 2) }} on {{ \Illuminate\Support\Carbon::parse(session('receipt.date'))->format('d M Y') }}@if(session('receipt.reference')) · {{ session('receipt.reference') }}@endif</div>
+            <div style="font-weight: 700; color: var(--primary-navy); margin-bottom: 0.35rem;">€{{ number_format((float) $receipt['amount'], 2) }} on {{ \Illuminate\Support\Carbon::parse($receipt['date'])->format('d M Y') }}{{ $receiptLabel }}</div>
             @foreach(session('receipt.lines', []) as $line)
                 <div style="font-size: 0.85rem; color: var(--text-main); padding: 0.2rem 0;">€{{ number_format((float) $line['amount'], 2) }} · {{ $line['detail'] }}</div>
             @endforeach
@@ -41,8 +57,11 @@
     <div style="background: white; border: 1px solid var(--border-light); border-radius: var(--radius-lg); padding: 1.15rem 1.25rem; box-shadow: var(--shadow-sm); margin-bottom: 1.25rem;">
         <h3 style="color: var(--primary-navy); margin: 0 0 0.35rem; font-size: 1.05rem;">Take a receipt</h3>
         <p style="margin: 0 0 0.85rem; font-size: 0.8rem; color: var(--text-muted); line-height: 1.45; max-width: 42rem;">
-            One amount is applied to the oldest open document first. A proforma converts to a tax invoice only when this receipt settles it. Cash left on an open proforma stays off the VAT return.
+            One amount is applied to the oldest open document first. A proforma converts to a tax invoice only when this receipt settles it. Cash left on an open proforma stays off the VAT return. Paid by bank transfer, cheque, Stripe, or other. A new cheque asks for the number.
         </p>
+        @unless($chequeJoin['ready'] ?? false)
+            <p style="margin: 0 0 0.85rem; font-size: 0.8rem; color: #9a3412;">Cheque numbers are not on this database yet. Run database/manual/cheque_receipt_postgresql.sql on the live database.</p>
+        @endunless
         @if($receiptLocked)
             <p style="margin: 0; font-size: 0.85rem; color: #9a3412; font-weight: 600;">Company books are locked through {{ $receiptLockLabel }}. A receipt dated today cannot be recorded.</p>
         @elseif($receiptLines->isEmpty())
@@ -62,12 +81,17 @@
                     <label for="company-receipt-method" style="display: block; font-size: 0.75rem; font-weight: 700; color: var(--text-muted); margin-bottom: 0.25rem;">Paid by</label>
                     <select id="company-receipt-method" name="payment_method" style="padding: 0.5rem; border: 1px solid var(--border-light); border-radius: var(--radius-md); font-size: 0.9rem; background: white; color: var(--primary-navy);">
                         <option value="bank_transfer" @selected(old('payment_method', 'bank_transfer') === 'bank_transfer')>Bank transfer</option>
+                        <option value="cheque" @selected(old('payment_method') === 'cheque')>Cheque</option>
                         <option value="stripe" @selected(old('payment_method') === 'stripe')>Stripe</option>
                         <option value="other" @selected(old('payment_method') === 'other')>Other</option>
                     </select>
                 </div>
+                <div id="company-receipt-cheque-wrap" style="display: {{ old('payment_method') === 'cheque' ? 'block' : 'none' }}; min-width: 10rem;">
+                    <label for="company-receipt-cheque" style="display: block; font-size: 0.75rem; font-weight: 700; color: var(--text-muted); margin-bottom: 0.25rem;">Cheque number</label>
+                    <input id="company-receipt-cheque" type="text" name="cheque_number" value="{{ old('cheque_number') }}" maxlength="40" autocomplete="off" style="width: 100%; padding: 0.5rem; border: 1px solid var(--border-light); border-radius: var(--radius-md); font-size: 0.9rem; color: var(--primary-navy);">
+                </div>
                 <div style="flex: 1; min-width: 12rem;">
-                    <label for="company-receipt-reference" style="display: block; font-size: 0.75rem; font-weight: 700; color: var(--text-muted); margin-bottom: 0.25rem;">Bank reference (optional)</label>
+                    <label id="company-receipt-reference-label" for="company-receipt-reference" style="display: block; font-size: 0.75rem; font-weight: 700; color: var(--text-muted); margin-bottom: 0.25rem;">Bank reference (optional)</label>
                     <input id="company-receipt-reference" type="text" name="reference" value="{{ old('reference') }}" maxlength="120" style="width: 100%; padding: 0.5rem; border: 1px solid var(--border-light); border-radius: var(--radius-md); font-size: 0.9rem; color: var(--primary-navy);">
                 </div>
                 <button type="submit" style="padding: 0.55rem 1rem; background: #059669; color: white; border: none; border-radius: var(--radius-md); font-weight: 600; font-size: 0.9rem; cursor: pointer;">Record receipt</button>
@@ -193,6 +217,8 @@
                 </div>
             </div>
 
+            @include('partials.cheque-join', ['chequeJoinUrl' => '/company/clients/'.$client->id.'/cheque'])
+
             <div style="overflow-x: auto;">
                 <table style="width: 100%; border-collapse: collapse; font-size: 0.85rem;">
                     <thead>
@@ -277,6 +303,25 @@
     }
     amount.addEventListener('input', paint);
     paint();
+
+    var method = document.getElementById('company-receipt-method');
+    var chequeWrap = document.getElementById('company-receipt-cheque-wrap');
+    var cheque = document.getElementById('company-receipt-cheque');
+    var referenceLabel = document.getElementById('company-receipt-reference-label');
+    function syncMethod() {
+        if (!method || !chequeWrap || !cheque) return;
+        var isCheque = method.value === 'cheque';
+        chequeWrap.style.display = isCheque ? 'block' : 'none';
+        cheque.required = isCheque;
+        if (!isCheque) cheque.value = '';
+        if (referenceLabel) {
+            referenceLabel.textContent = isCheque ? 'Reference (optional)' : 'Bank reference (optional)';
+        }
+    }
+    if (method) {
+        method.addEventListener('change', syncMethod);
+        syncMethod();
+    }
 })();
 </script>
 @endpush
