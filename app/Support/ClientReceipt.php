@@ -54,13 +54,23 @@ class ClientReceipt
     }
 
     /**
-     * @return array{amount: float, date: string, reference: ?string, lines: list<array<string, mixed>>, message: string}
+     * @return array{amount: float, date: string, reference: ?string, method: string, cheque_number: ?string, cheque_number_status: ?string, lines: list<array<string, mixed>>, message: string}
      */
-    public static function record(User $user, Client $client, string $paymentDate, float $amount, ?string $reference): array
+    public static function record(User $user, Client $client, string $paymentDate, float $amount, ?string $reference, string $method, ?string $chequeNumber): array
     {
         if ((int) $client->user_id !== (int) $user->id) {
-            abort(403);
+            abort(404);
         }
+
+        $prepared = ChequeReceipt::prepareNew('payments', $method, $reference, $chequeNumber);
+        $slice = ChequeReceipt::sliceAttributes(
+            'payments',
+            $prepared['method'],
+            $prepared['reference'],
+            $prepared['cheque_number'],
+            $prepared['cheque_number_status'],
+            $prepared['receipt_key'],
+        );
 
         $amount = round($amount, 2);
         $today = now()->toDateString();
@@ -71,7 +81,7 @@ class ClientReceipt
 
         $applied = [];
 
-        DB::transaction(function () use ($user, $client, $paymentDate, $amount, $reference, $today, &$applied) {
+        DB::transaction(function () use ($user, $client, $paymentDate, $amount, $slice, $today, &$applied) {
             $documents = Invoice::where('user_id', $user->id)
                 ->where('client_id', $client->id)
                 ->orderBy('issue_date')
@@ -113,9 +123,9 @@ class ClientReceipt
 
             $slices = ReceiptSplit::apply($preview['open'], $amount);
             $settlesRfp = false;
-            foreach ($slices as $slice) {
-                $doc = $documents->firstWhere('id', $slice['id']);
-                if ($slice['settles'] && $doc && $doc->type === 'rfp') {
+            foreach ($slices as $sliceRow) {
+                $doc = $documents->firstWhere('id', $sliceRow['id']);
+                if ($sliceRow['settles'] && $doc && $doc->type === 'rfp') {
                     $settlesRfp = true;
                 }
             }
@@ -124,15 +134,10 @@ class ClientReceipt
                 throw ValidationException::withMessages(['fiscal_error' => $lockError]);
             }
 
-            $note = 'Client receipt';
-            if (filled($reference)) {
-                $note .= ' · '.$reference;
-            }
-
-            foreach ($slices as $slice) {
+            foreach ($slices as $sliceRow) {
                 $document = Invoice::where('user_id', $user->id)
                     ->where('client_id', $client->id)
-                    ->where('id', $slice['id'])
+                    ->where('id', $sliceRow['id'])
                     ->lockForUpdate()
                     ->first();
 
@@ -149,12 +154,12 @@ class ClientReceipt
                     throw ValidationException::withMessages(['fiscal_error' => $lockError]);
                 }
 
-                self::recordCash($user, $document, $slice['amount'], $paymentDate, $note);
+                self::recordCash($user, $document, $sliceRow['amount'], $paymentDate, $slice);
 
                 $detail = 'Applied to '.$document->invoice_number.'.';
                 $convertedTo = null;
 
-                if ($document->type === 'rfp' && $slice['settles']) {
+                if ($document->type === 'rfp' && $sliceRow['settles']) {
                     $converted = (float) $document->childDocuments()
                         ->where('user_id', $user->id)
                         ->where('type', 'invoice')
@@ -169,7 +174,7 @@ class ClientReceipt
 
                 $applied[] = [
                     'label' => $document->invoice_number,
-                    'amount' => $slice['amount'],
+                    'amount' => $sliceRow['amount'],
                     'detail' => $detail,
                     'converted' => $convertedTo,
                 ];
@@ -185,22 +190,27 @@ class ClientReceipt
         return [
             'amount' => $amount,
             'date' => $paymentDate,
-            'reference' => filled($reference) ? $reference : null,
+            'reference' => $prepared['reference'],
+            'method' => $prepared['method'],
+            'cheque_number' => $prepared['cheque_number'],
+            'cheque_number_status' => $prepared['cheque_number_status'],
             'lines' => $applied,
             'message' => $message,
         ];
     }
 
-    private static function recordCash(User $user, Invoice $document, float $amount, string $paymentDate, string $note): void
+    /**
+     * @param  array<string, mixed>  $attributes
+     */
+    private static function recordCash(User $user, Invoice $document, float $amount, string $paymentDate, array $attributes): void
     {
-        Payment::create([
+        Payment::create(array_merge([
             'user_id' => $user->id,
             'invoice_id' => $document->id,
             'amount' => $amount,
             'payment_date' => $paymentDate,
-            'notes' => $note,
             'is_transfer' => false,
-        ]);
+        ], $attributes));
 
         $paid = (float) Payment::where('user_id', $user->id)
             ->where('invoice_id', $document->id)

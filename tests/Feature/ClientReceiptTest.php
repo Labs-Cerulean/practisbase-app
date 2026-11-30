@@ -6,6 +6,7 @@ use App\Models\Client;
 use App\Models\Invoice;
 use App\Models\Payment;
 use App\Models\User;
+use App\Support\ChequeReceipt;
 use App\Support\FiscalYearGuard;
 use App\Support\FiscalYearTotals;
 use App\Support\ReceiptSplit;
@@ -86,10 +87,13 @@ class ClientReceiptTest extends TestCase
         $page->assertSee('Take a receipt');
         $page->assertSee('Record receipt');
         $page->assertSee('€0 for tax');
-        $page->assertDontSee('cheque');
+        $page->assertSee('A new cheque asks for the number');
+        $page->assertSee('name="cheque_number"', false);
+        $page->assertSee('Cheque');
 
         $partial = $this->actingAs($user)->post('/clients/'.$client->id.'/receipt', [
             'payment_date' => '2026-11-21',
+            'payment_method' => 'bank_transfer',
             'amount' => 80,
             'reference' => 'BOV 441',
         ]);
@@ -116,7 +120,12 @@ class ClientReceiptTest extends TestCase
         $this->assertSame(0, Payment::where('user_id', 1)->where('invoice_id', $firstRfp->id)->count());
         $this->assertSame(1, Payment::where('user_id', 1)->where('invoice_id', $converted->id)->count());
         $this->assertSame(0, Payment::where('user_id', 1)->where('invoice_id', $secondRfp->id)->count());
-        $this->assertStringContainsString('BOV 441', (string) Payment::where('user_id', 1)->where('invoice_id', $converted->id)->value('notes'));
+        $moved = Payment::where('user_id', 1)->where('invoice_id', $converted->id)->first();
+        $this->assertStringContainsString('BOV 441', (string) $moved->notes);
+        $this->assertSame('bank_transfer', $moved->payment_method);
+        $this->assertNull($moved->cheque_number);
+        $this->assertNull($moved->cheque_number_status);
+        $this->assertNotNull($moved->receipt_key);
         $this->assertSame('unpaid', $otherClientRfp->fresh()->status);
         $this->assertSame('unpaid', $foreignRfp->fresh()->status);
         $this->assertSame(0, Payment::where('user_id', 2)->count());
@@ -127,6 +136,7 @@ class ClientReceiptTest extends TestCase
 
         $rest = $this->actingAs($user)->post('/clients/'.$client->id.'/receipt', [
             'payment_date' => '2026-11-21',
+            'payment_method' => 'bank_transfer',
             'amount' => 80,
         ]);
         $rest->assertRedirect('/clients/'.$client->id);
@@ -151,6 +161,7 @@ class ClientReceiptTest extends TestCase
 
         $this->actingAs($user)->post('/clients/'.$client->id.'/receipt', [
             'payment_date' => '2026-11-21',
+            'payment_method' => 'bank_transfer',
             'amount' => 40,
         ])->assertRedirect('/clients/'.$client->id);
 
@@ -191,11 +202,13 @@ class ClientReceiptTest extends TestCase
 
         $this->actingAs($user)->from('/clients/'.$client->id)->post('/clients/'.$client->id.'/receipt', [
             'payment_date' => '2026-11-22',
+            'payment_method' => 'bank_transfer',
             'amount' => 25,
         ])->assertSessionHasErrors('payment_date');
 
         $this->actingAs($user)->from('/clients/'.$client->id)->post('/clients/'.$client->id.'/receipt', [
             'payment_date' => '2026-11-21',
+            'payment_method' => 'bank_transfer',
             'amount' => 40,
         ])->assertSessionHasErrors('amount');
 
@@ -205,6 +218,7 @@ class ClientReceiptTest extends TestCase
 
         $this->actingAs($user)->post('/clients/'.$client->id.'/receipt', [
             'payment_date' => '2026-11-21',
+            'payment_method' => 'bank_transfer',
             'amount' => 25,
         ])->assertRedirect('/clients/'.$client->id);
 
@@ -228,14 +242,16 @@ class ClientReceiptTest extends TestCase
         ]);
         $this->actingAs($user)->from('/clients/'.$client->id)->post('/clients/'.$client->id.'/receipt', [
             'payment_date' => '2026-11-21',
+            'payment_method' => 'bank_transfer',
             'amount' => 10,
         ])->assertSessionHasErrors('fiscal_error');
         $this->assertSame('unpaid', $again->fresh()->status);
 
         $this->actingAs($other)->post('/clients/'.$client->id.'/receipt', [
             'payment_date' => '2026-11-21',
+            'payment_method' => 'bank_transfer',
             'amount' => 10,
-        ])->assertForbidden();
+        ])->assertNotFound();
     }
 
     public function test_the_invoice_list_can_be_searched_filtered_grouped_and_sorted(): void
@@ -305,6 +321,271 @@ class ClientReceiptTest extends TestCase
                 ['id' => 9, 'due' => 20],
             ], 15)
         );
+    }
+
+    public function test_a_new_cheque_asks_for_the_number_and_a_partial_proforma_stays_off_tax(): void
+    {
+        $user = $this->user(1);
+        $client = $this->client($user, 'Harbour Ltd');
+        $this->document($user, $client, [
+            'invoice_number' => 'INV-2026-0030',
+            'type' => 'invoice',
+            'issue_date' => '2026-09-01',
+            'total' => 30,
+            'subtotal' => 30,
+        ]);
+        $this->document($user, $client, [
+            'invoice_number' => 'INV-2026-0050',
+            'type' => 'invoice',
+            'issue_date' => '2026-09-15',
+            'total' => 50,
+            'subtotal' => 50,
+        ]);
+        $rfpClient = $this->client($user, 'Quay Ltd');
+        $rfp = $this->document($user, $rfpClient, [
+            'invoice_number' => 'RFP-2026-0040',
+            'type' => 'rfp',
+            'issue_date' => '2026-10-01',
+            'total' => 40,
+            'subtotal' => 40,
+        ]);
+
+        $page = $this->actingAs($user)->get('/clients/'.$client->id);
+        $page->assertOk();
+        $page->assertSee('A new cheque asks for the number');
+        $page->assertSee('Cheque number');
+
+        $beforeTax = FiscalYearTotals::forUserYear(1, 2026)['net_total'];
+        $this->assertSame(80.0, $beforeTax);
+
+        $this->actingAs($user)->from('/clients/'.$client->id)->post('/clients/'.$client->id.'/receipt', [
+            'payment_date' => '2026-11-21',
+            'payment_method' => 'cheque',
+            'amount' => 80,
+        ])->assertSessionHasErrors('cheque_number');
+        $this->assertSame(0, Payment::where('user_id', 1)->count());
+
+        $this->actingAs($user)->post('/clients/'.$client->id.'/receipt', [
+            'payment_date' => '2026-11-21',
+            'payment_method' => 'cheque',
+            'cheque_number' => '10442',
+            'amount' => 80,
+        ])->assertRedirect('/clients/'.$client->id);
+
+        $payments = Payment::where('user_id', 1)->orderBy('id')->get();
+        $this->assertCount(2, $payments);
+        $this->assertSame('10442', $payments[0]->cheque_number);
+        $this->assertSame('10442', $payments[1]->cheque_number);
+        $this->assertSame(ChequeReceipt::RETAINED, $payments[0]->cheque_number_status);
+        $this->assertSame($payments[0]->receipt_key, $payments[1]->receipt_key);
+        $this->assertNotNull($payments[0]->receipt_key);
+        $this->assertSame(80.0, round((float) $payments->sum('amount'), 2));
+        $this->assertSame(80.0, FiscalYearTotals::forUserYear(1, 2026)['net_total']);
+        $this->actingAs($user)->get('/clients/'.$client->id)->assertSee('Cheque 10442');
+
+        $this->actingAs($user)->post('/clients/'.$rfpClient->id.'/receipt', [
+            'payment_date' => '2026-11-21',
+            'payment_method' => 'cheque',
+            'cheque_number' => '10443',
+            'amount' => 10,
+        ])->assertRedirect('/clients/'.$rfpClient->id);
+
+        $rfp->refresh();
+        $this->assertSame('partially_paid', $rfp->status);
+        $this->assertSame(0, Invoice::where('user_id', 1)->where('parent_document_id', $rfp->id)->count());
+        $this->assertSame(80.0, FiscalYearTotals::forUserYear(1, 2026)['net_total']);
+        $partial = Payment::where('user_id', 1)->where('invoice_id', $rfp->id)->first();
+        $this->assertSame('10443', $partial->cheque_number);
+        $this->assertSame(ChequeReceipt::RETAINED, $partial->cheque_number_status);
+    }
+
+    public function test_a_bank_transfer_keeps_its_reference_across_the_open_documents(): void
+    {
+        $user = $this->user(1);
+        $client = $this->client($user, 'Harbour Ltd');
+        $this->document($user, $client, [
+            'invoice_number' => 'INV-2026-0011',
+            'type' => 'invoice',
+            'issue_date' => '2026-09-01',
+            'total' => 25,
+            'subtotal' => 25,
+        ]);
+        $this->document($user, $client, [
+            'invoice_number' => 'INV-2026-0012',
+            'type' => 'invoice',
+            'issue_date' => '2026-09-02',
+            'total' => 15,
+            'subtotal' => 15,
+        ]);
+
+        $this->actingAs($user)->post('/clients/'.$client->id.'/receipt', [
+            'payment_date' => '2026-11-21',
+            'payment_method' => 'bank_transfer',
+            'reference' => 'BOV 441',
+            'amount' => 40,
+        ])->assertRedirect('/clients/'.$client->id);
+
+        $payments = Payment::where('user_id', 1)->orderBy('id')->get();
+        $this->assertCount(2, $payments);
+        $this->assertSame(40.0, round((float) $payments->sum('amount'), 2));
+        $this->assertSame($payments[0]->receipt_key, $payments[1]->receipt_key);
+        foreach ($payments as $payment) {
+            $this->assertSame('bank_transfer', $payment->payment_method);
+            $this->assertNull($payment->cheque_number);
+            $this->assertNull($payment->cheque_number_status);
+            $this->assertStringContainsString('BOV 441', (string) $payment->notes);
+        }
+        $this->actingAs($user)->get('/clients/'.$client->id)->assertSee('BOV 441')->assertSee('Bank transfer');
+    }
+
+    public function test_historical_payments_join_into_one_cheque_without_changing_the_total(): void
+    {
+        $sql = (string) file_get_contents(database_path('manual/cheque_receipt_postgresql.sql'));
+        $this->assertStringContainsString('ALTER TABLE payments', $sql);
+        $this->assertStringContainsString('ALTER TABLE company_payments', $sql);
+        $this->assertStringContainsString('not_retained', $sql);
+        $this->assertStringNotContainsString('--', $sql);
+
+        $user = $this->user(1);
+        $client = $this->client($user, 'Harbour Ltd');
+        $amounts = [10.10, 20.20, 30.30, 40.40, 50.50, 60.60];
+        $payments = [];
+        foreach ($amounts as $index => $amount) {
+            $payments[] = $this->settledPayment($user, $client, 'INV-2026-07'.str_pad((string) ($index + 1), 2, '0', STR_PAD_LEFT), '2026-10-0'.($index + 1), $amount);
+        }
+
+        $before = round((float) Payment::where('user_id', 1)->sum('amount'), 2);
+        $this->assertSame(212.10, $before);
+        $taxBefore = FiscalYearTotals::forUserYear(1, 2026)['net_total'];
+        $ids = array_map(fn (Payment $payment) => $payment->id, $payments);
+        $paidBefore = Invoice::where('user_id', 1)->orderBy('id')->pluck('amount_paid')->all();
+
+        $history = $this->actingAs($user)->get('/clients/'.$client->id.'?tab=history');
+        $history->assertOk();
+        $history->assertSee('Join as one cheque');
+        $history->assertSee('marked not retained');
+
+        $this->actingAs($user)->post('/clients/'.$client->id.'/cheque', [
+            'payment_ids' => $ids,
+        ])->assertRedirect('/clients/'.$client->id.'?tab=history');
+
+        $joined = Payment::where('user_id', 1)->orderBy('id')->get();
+        $this->assertCount(6, $joined);
+        $this->assertSame($before, round((float) $joined->sum('amount'), 2));
+        $this->assertSame($paidBefore, Invoice::where('user_id', 1)->orderBy('id')->pluck('amount_paid')->all());
+        $this->assertSame($taxBefore, FiscalYearTotals::forUserYear(1, 2026)['net_total']);
+        $key = $joined[0]->receipt_key;
+        $this->assertNotNull($key);
+        foreach ($joined as $index => $payment) {
+            $this->assertSame('cheque', $payment->payment_method);
+            $this->assertNull($payment->cheque_number);
+            $this->assertSame(ChequeReceipt::NOT_RETAINED, $payment->cheque_number_status);
+            $this->assertSame($key, $payment->receipt_key);
+            $this->assertSame($amounts[$index], round((float) $payment->amount, 2));
+            $this->assertSame($payments[$index]->invoice_id, $payment->invoice_id);
+            $this->assertSame('2026-10-0'.($index + 1), $payment->payment_date->toDateString());
+            $this->assertStringContainsString(ChequeReceipt::MARK, (string) $payment->notes);
+        }
+        $this->actingAs($user)->get('/clients/'.$client->id.'?tab=history')
+            ->assertSee(ChequeReceipt::MARK);
+    }
+
+    public function test_a_locked_year_blocks_a_new_cheque_and_the_historical_join(): void
+    {
+        $user = $this->user(1);
+        $client = $this->client($user, 'Harbour Ltd');
+        $open = $this->document($user, $client, [
+            'invoice_number' => 'INV-2026-0060',
+            'type' => 'invoice',
+            'issue_date' => '2026-10-01',
+            'total' => 20,
+            'subtotal' => 20,
+        ]);
+        $old = [];
+        foreach ([11.00, 12.00] as $index => $amount) {
+            $old[] = $this->settledPayment($user, $client, 'INV-2025-000'.($index + 1), '2025-06-0'.($index + 1), $amount);
+        }
+        DB::table('fiscal_years')->insert([
+            'user_id' => 1,
+            'year' => 2025,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $this->flushClosedYears();
+
+        $this->actingAs($user)->from('/clients/'.$client->id)->post('/clients/'.$client->id.'/receipt', [
+            'payment_date' => '2025-12-01',
+            'payment_method' => 'cheque',
+            'cheque_number' => '88',
+            'amount' => 20,
+        ])->assertSessionHasErrors('fiscal_error');
+        $this->assertSame('unpaid', $open->fresh()->status);
+        $this->assertSame(2, Payment::where('user_id', 1)->count());
+
+        $this->actingAs($user)->from('/clients/'.$client->id.'?tab=history')->post('/clients/'.$client->id.'/cheque', [
+            'payment_ids' => [$old[0]->id, $old[1]->id],
+        ])->assertSessionHasErrors('fiscal_error');
+
+        foreach ($old as $payment) {
+            $fresh = $payment->fresh();
+            $this->assertNull($fresh->cheque_number);
+            $this->assertNull($fresh->cheque_number_status);
+            $this->assertNull($fresh->receipt_key);
+        }
+        $this->assertSame(23.0, round((float) Payment::where('user_id', 1)->sum('amount'), 2));
+    }
+
+    public function test_another_users_payments_are_not_found(): void
+    {
+        $user = $this->user(1);
+        $other = $this->user(2);
+        $client = $this->client($user, 'Harbour Ltd');
+        $foreignClient = $this->client($other, 'Other Client');
+        $mine = $this->settledPayment($user, $client, 'INV-2026-0081', '2026-10-01', 18);
+        $alsoMine = $this->settledPayment($user, $client, 'INV-2026-0082', '2026-10-02', 7);
+        $theirs = $this->settledPayment($other, $foreignClient, 'INV-2026-0091', '2026-10-01', 99);
+
+        $this->actingAs($other)->post('/clients/'.$client->id.'/cheque', [
+            'payment_ids' => [$mine->id, $alsoMine->id],
+        ])->assertNotFound();
+
+        $this->actingAs($user)->post('/clients/'.$client->id.'/cheque', [
+            'payment_ids' => [$mine->id, $theirs->id],
+        ])->assertNotFound();
+
+        $this->actingAs($other)->post('/clients/'.$client->id.'/receipt', [
+            'payment_date' => '2026-11-21',
+            'payment_method' => 'cheque',
+            'cheque_number' => '9',
+            'amount' => 1,
+        ])->assertNotFound();
+
+        $this->assertNull($mine->fresh()->cheque_number_status);
+        $this->assertNull($theirs->fresh()->cheque_number_status);
+        $this->assertSame(18.0, round((float) $mine->fresh()->amount, 2));
+        $this->assertSame(99.0, round((float) $theirs->fresh()->amount, 2));
+        $this->assertSame(0, Payment::where('user_id', 2)->where('cheque_number_status', ChequeReceipt::NOT_RETAINED)->count());
+    }
+
+    private function settledPayment(User $user, Client $client, string $number, string $date, float $amount): Payment
+    {
+        $invoice = $this->document($user, $client, [
+            'invoice_number' => $number,
+            'type' => 'invoice',
+            'issue_date' => $date,
+            'total' => $amount,
+            'subtotal' => $amount,
+            'amount_paid' => $amount,
+            'status' => 'paid',
+        ]);
+
+        return Payment::create([
+            'user_id' => $user->id,
+            'invoice_id' => $invoice->id,
+            'amount' => $amount,
+            'payment_date' => $date,
+            'is_transfer' => false,
+        ]);
     }
 
     private function user(int $id): User
@@ -433,6 +714,9 @@ class ClientReceiptTest extends TestCase
             $table->decimal('amount', 12, 2);
             $table->date('payment_date');
             $table->string('payment_method')->nullable();
+            $table->string('cheque_number', 40)->nullable();
+            $table->string('cheque_number_status', 20)->nullable();
+            $table->string('receipt_key', 40)->nullable();
             $table->text('notes')->nullable();
             $table->boolean('is_transfer')->default(false);
             $table->timestamps();

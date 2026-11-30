@@ -250,11 +250,16 @@ class DataBackupController extends Controller
                 ($invoice && $invoice->type === 'rfp') ? 'non-fiscal' : 'fiscal',
                 $payment->is_transfer ? 'internal_transfer' : 'client_cash',
                 $invoice->client_id ?? '',
+                $payment->payment_method,
+                $payment->cheque_number,
+                $payment->cheque_number_status,
+                $payment->receipt_key,
             ];
         }
 
         return $this->csv([
             'payment_id', 'payment_date', 'amount', 'document_number', 'document_type', 'fiscal_weight', 'cash_kind', 'client_id',
+            'payment_method', 'cheque_number', 'cheque_number_status', 'receipt_key',
         ], $rows);
     }
 

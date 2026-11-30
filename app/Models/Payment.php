@@ -12,6 +12,9 @@ class Payment extends Model
         'amount',
         'payment_date',
         'payment_method',
+        'cheque_number',
+        'cheque_number_status',
+        'receipt_key',
         'notes',
         'is_transfer',
     ];

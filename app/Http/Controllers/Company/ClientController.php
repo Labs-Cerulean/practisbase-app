@@ -6,8 +6,10 @@ use App\Http\Controllers\Controller;
 use App\Models\CompanyBooksLock;
 use App\Models\CompanyClient;
 use App\Models\CompanyInvoice;
+use App\Support\ChequeReceipt;
 use App\Support\CompanyBooks;
 use App\Support\CompanyClientStatement;
+use App\Support\FiscalYearGuard;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -96,6 +98,19 @@ class ClientController extends Controller
             'kind' => $row['kind'],
             'due' => (float) $row['due'],
         ])->values();
+        $chequeJoin = ChequeReceipt::listJoinable(
+            $documents,
+            (int) $user->id,
+            'company_payments',
+            fn (CompanyInvoice $doc) => $doc->document_number,
+            function (string $date) use ($user, $lock) {
+                if (FiscalYearGuard::isClosed((int) $user->id, FiscalYearGuard::yearFromDate($date))) {
+                    return true;
+                }
+
+                return $lock && $date <= $lock->locked_through->toDateString();
+            },
+        );
 
         return view('company.clients-show', [
             'client' => $model,
@@ -105,6 +120,7 @@ class ClientController extends Controller
             'receiptLocked' => $receiptLocked,
             'receiptLockLabel' => $lock ? $lock->locked_through->format('d M Y') : null,
             'receiptLines' => $receiptLines,
+            'chequeJoin' => $chequeJoin,
         ]);
     }
 

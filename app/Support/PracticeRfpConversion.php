@@ -108,7 +108,7 @@ class PracticeRfpConversion
                     $payment->update(['invoice_id' => $newInvoice->id]);
                 } else {
                     $payment->update(['amount' => round($payAmount - $take, 2)]);
-                    Payment::create([
+                    Payment::create(array_merge([
                         'user_id' => $user->id,
                         'invoice_id' => $newInvoice->id,
                         'amount' => $take,
@@ -116,7 +116,7 @@ class PracticeRfpConversion
                         'payment_method' => $payment->payment_method,
                         'notes' => trim(($payment->notes ? $payment->notes.' · ' : '').'Split from '.$rfp->invoice_number.' on convert'),
                         'is_transfer' => false,
-                    ]);
+                    ], ChequeReceipt::carry('payments', $payment)));
                 }
 
                 $totalTransferred = round($totalTransferred + $take, 2);
