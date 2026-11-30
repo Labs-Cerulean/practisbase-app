@@ -11,6 +11,10 @@
                     Home office utilities, August 2026 – November 2026. 20 sqm of 100 sqm, so 20% of each bill.
                     Input VAT reclaimed is 0%. The company pays the director €{{ number_format($total, 2) }}, not the household total of €{{ number_format($gross, 2) }}.
                 </p>
+                <p style="margin: 0.55rem 0 0; color: var(--text-muted); font-size: 0.85rem; line-height: 1.45;">
+                    This page is only that sheet. The next reimbursement is the
+                    <a href="/company/expenses/director-reimbursement" style="color: var(--primary-cerulean); font-weight: 600;">blank director reimbursement</a>.
+                </p>
             </div>
             <a href="/company/expenses" style="color: var(--text-muted); font-weight: 600; font-size: 0.85rem; text-decoration: none;">Back to expenses</a>
         </div>
