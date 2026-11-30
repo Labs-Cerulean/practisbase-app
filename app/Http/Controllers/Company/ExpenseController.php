@@ -15,7 +15,6 @@ use App\Support\CompanyLedger;
 use App\Support\CompanyStoredFile;
 use App\Support\DirectorReimbursement;
 use App\Support\FiscalYearGuard;
-use App\Support\OfficeReimbursementClaim;
 use App\Support\PdfPlainText;
 use App\Support\SupplierInvoiceReader;
 use App\Support\TenantStorage;
@@ -435,77 +434,7 @@ class ExpenseController extends Controller
 
     public function officeReimbursement()
     {
-        $user = Auth::user();
-        CompanyBooks::ensureProfile($user);
-        $dateMax = date('Y-m-d');
-        $periodEnd = CompanyBooks::FIRST_PERIOD_END;
-        if ($dateMax > $periodEnd) {
-            $dateMax = $periodEnd;
-        }
-
-        return view('company.expenses-office-reimbursement', [
-            'lines' => OfficeReimbursementClaim::lines(),
-            'summaries' => OfficeReimbursementClaim::summaries(),
-            'reference' => OfficeReimbursementClaim::REFERENCE,
-            'total' => OfficeReimbursementClaim::REIMBURSABLE_TOTAL,
-            'gross' => OfficeReimbursementClaim::GROSS_TOTAL,
-            'dateMax' => $dateMax,
-        ]);
-    }
-
-    public function storeOfficeReimbursement(Request $request)
-    {
-        $user = Auth::user();
-        CompanyBooks::ensureProfile($user);
-
-        $validated = $request->validate([
-            'paid_on' => 'required|date|before_or_equal:today',
-            'receipt' => 'nullable|file|mimes:pdf|max:8192',
-        ]);
-
-        $paidOn = date('Y-m-d', strtotime($validated['paid_on']));
-        if ($request->hasFile('receipt')) {
-            $binary = file_get_contents($request->file('receipt')->getRealPath());
-            $text = PdfPlainText::fromBinary(is_string($binary) ? $binary : '');
-            if (! OfficeReimbursementClaim::matchesSheet($text)) {
-                return back()->withErrors([
-                    'receipt' => 'This PDF is not the August–November 2026 office reimbursement sheet.',
-                ])->withInput();
-            }
-        }
-
-        $path = null;
-        if ($request->hasFile('receipt')) {
-            $stored = $request->file('receipt')->store(
-                TenantStorage::companyReceiptsPath($user->id),
-                TenantStorage::diskName()
-            );
-            if (! is_string($stored) || $stored === '' || CompanyStoredFile::owned($stored, TenantStorage::companyReceiptsPath($user->id)) === null) {
-                if (is_string($stored) && $stored !== '') {
-                    TenantStorage::disk()->delete($stored);
-                }
-
-                return back()->withErrors([
-                    'receipt' => 'The PDF could not be stored.',
-                ])->withInput();
-            }
-            $path = $stored;
-        }
-
-        try {
-            $payment = OfficeReimbursementClaim::post((int) $user->id, $paidOn, $path);
-        } catch (ValidationException $e) {
-            if (is_string($path) && $path !== '') {
-                TenantStorage::disk()->delete($path);
-            }
-
-            return back()->withErrors($e->errors())->withInput();
-        }
-
-        return redirect('/company/expenses')->with(
-            'success',
-            'Office reimbursement of €'.number_format((float) $payment->amount, 2).' is on the books. The director refund uses “'.$payment->reference.'”.'
-        );
+        return redirect('/company/expenses/director-reimbursement');
     }
 
     public function directorReimbursement()

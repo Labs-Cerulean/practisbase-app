@@ -12,7 +12,7 @@ use Illuminate\Validation\ValidationException;
  * One director reimbursement. The PDF holds the bill detail, so the form
  * does not ask for a supplier, a category, VAT, or extra lines.
  * The amount typed is the amount the company pays the director.
- * This is not the August–November 2026 office sheet.
+ * VAT is stored at zero. The PDF is the bill detail.
  */
 class DirectorReimbursement
 {
