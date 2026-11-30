@@ -80,6 +80,11 @@
                 </div>
             </div>
 
+            @if(($vatReturn['blocked_meal_vat'] ?? 0) > 0.009)
+                <p style="margin: 0 0 0.75rem; font-size: 0.82rem; color: var(--text-muted); line-height: 1.45;">
+                    Meal VAT of €{{ number_format($vatReturn['blocked_meal_vat'], 2) }} is blocked under the Tenth Schedule and stays in the cost. It is not in the input VAT above.
+                </p>
+            @endif
             @if($vatReturn['reverse_charge_net'] > 0.009)
                 <p style="margin: 0 0 0.75rem; font-size: 0.82rem; color: var(--text-muted); line-height: 1.45;">
                     Reverse charge purchases in the period: €{{ number_format($vatReturn['reverse_charge_net'], 2) }} ex VAT.

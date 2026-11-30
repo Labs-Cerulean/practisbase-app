@@ -132,6 +132,8 @@
                     hint.textContent = homePct
                         ? ('Only about ' + homePct + '% of this bill (your home-office share) is deductible.')
                         : 'Set your home-office percentage with the helper before saving.';
+                } else if (v === 'meals') {
+                    hint.textContent = 'VAT on a client meal or a staff meal is not reclaimable. It stays in the cost. The amount you paid does not change.';
                 } else {
                     hint.textContent = 'Logged in full for the year (subject to being a genuine practice cost).';
                 }
@@ -172,6 +174,13 @@
                     var fuelShare = (basis * fuelPct / 100).toFixed(2);
                     preview.style.display = 'block';
                     preview.innerHTML = 'Counts as <strong>€' + fuelShare + '</strong> (' + fuelPct + '% practice-use)' + basisNote + '.';
+                    return;
+                }
+
+                if (v === 'meals') {
+                    var mealGross = Number(amount.value || 0) + Number(vatAmount.value || 0);
+                    preview.style.display = 'block';
+                    preview.innerHTML = 'Counts as <strong>€' + mealGross.toFixed(2) + '</strong>. The VAT stays in the cost and is not reclaimed.';
                     return;
                 }
 

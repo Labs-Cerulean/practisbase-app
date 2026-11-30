@@ -404,8 +404,9 @@ class CompanyLedger
         string $description
     ): array {
         $net = round($net, 2);
-        $vat = round($vat, 2);
+        $vat = round(max(0, $vat), 2);
         $cash = $reverseCharge ? $net : round($net + $vat, 2);
+        $blocked = CompanyExpense::blocksInputVat($category);
         $expenseCode = $category === 'computer'
             ? CompanyChartOfAccounts::COMPUTER_EQUIPMENT
             : CompanyChartOfAccounts::expenseAccountCode($category);
@@ -414,17 +415,19 @@ class CompanyLedger
             'payable' => CompanyChartOfAccounts::TRADE_PAYABLES,
             default => CompanyChartOfAccounts::BANK,
         };
+        $expenseDebit = ($blocked && ! $reverseCharge) ? round($net + $vat, 2) : $net;
 
         $lines = [
             [
                 'account_code' => $expenseCode,
                 'side' => 'debit',
-                'amount' => $net,
+                'amount' => $expenseDebit,
                 'memo' => $description,
             ],
         ];
 
-        if ($reverseCharge && $vat > 0) {
+        // A meal does not debit 1200. Tenth Schedule item 3 leaves that VAT in the cost.
+        if (! $blocked && $reverseCharge && $vat > 0) {
             $rcMemo = 'Reverse charge: '.$description;
             $lines[] = [
                 'account_code' => CompanyChartOfAccounts::INPUT_VAT,
@@ -438,7 +441,7 @@ class CompanyLedger
                 'amount' => $vat,
                 'memo' => $rcMemo,
             ];
-        } elseif ($vat > 0) {
+        } elseif (! $blocked && $vat > 0) {
             $lines[] = [
                 'account_code' => CompanyChartOfAccounts::INPUT_VAT,
                 'side' => 'debit',
@@ -1966,11 +1969,13 @@ class CompanyLedger
     }
 
     /**
-     * Correct an expense description and date, and the journals that quote them.
-     * Amounts, VAT, category, and who paid stay as posted. Wear-and-tear slices
-     * may stay after the first period end; that date is not a new trading day.
+     * Correct an expense description, date, and category, and the journals that quote them.
+     * The amount, the VAT figure, who paid, and the receipt stay as posted.
+     * A category change rewrites this expense's account and, for a meal, moves
+     * the VAT between 1200 and the cost. Wear-and-tear slices may stay after
+     * the first period end; that date is not a new trading day.
      */
-    public static function correctExpense(CompanyExpense $expense, string $description, string $expenseDate): void
+    public static function correctExpense(CompanyExpense $expense, string $description, string $expenseDate, ?string $category = null): void
     {
         $description = trim($description);
         if ($description === '') {
@@ -1987,7 +1992,7 @@ class CompanyLedger
 
         $userId = (int) $expense->user_id;
 
-        DB::transaction(function () use ($expense, $userId, $description, $expenseDate) {
+        DB::transaction(function () use ($expense, $userId, $description, $expenseDate, $category) {
             $locked = CompanyExpense::where('user_id', $userId)
                 ->where('id', $expense->id)
                 ->lockForUpdate()
@@ -2000,14 +2005,34 @@ class CompanyLedger
             }
 
             $oldDescription = (string) $locked->description;
+            $oldCategory = (string) $locked->category;
             $oldDate = $locked->expense_date instanceof \DateTimeInterface
                 ? $locked->expense_date->format('Y-m-d')
                 : substr((string) $locked->expense_date, 0, 10);
             $descriptionChanged = $description !== $oldDescription;
             $dateChanged = $expenseDate !== $oldDate;
+            $category = $category ?? $oldCategory;
+            if (! array_key_exists($category, CompanyExpense::CATEGORIES)) {
+                throw ValidationException::withMessages([
+                    'category' => 'Choose a category.',
+                ]);
+            }
+            $categoryChanged = $category !== $oldCategory;
 
-            if (! $descriptionChanged && ! $dateChanged) {
+            if (! $descriptionChanged && ! $dateChanged && ! $categoryChanged) {
                 return;
+            }
+
+            if ($categoryChanged && ($oldCategory === 'computer' || $category === 'computer')) {
+                throw ValidationException::withMessages([
+                    'category' => 'A computer stays on wear and tear. This correction changes an expense account, not the capital allowance.',
+                ]);
+            }
+
+            if ($categoryChanged && $category === 'meals' && $locked->is_reverse_charge) {
+                throw ValidationException::withMessages([
+                    'category' => 'A meal cannot carry reverse-charge VAT. Reverse the expense and log the meal again.',
+                ]);
             }
 
             $profile = CompanyProfile::where('user_id', $userId)->first();
@@ -2018,19 +2043,21 @@ class CompanyLedger
                 ? $profile->first_period_start->format('Y-m-d')
                 : CompanyBooks::INCORPORATION_DATE;
 
-            if ($dateChanged && $expenseDate > now()->toDateString()) {
+            $postingMoves = $dateChanged || $categoryChanged;
+
+            if ($postingMoves && $expenseDate > now()->toDateString()) {
                 throw ValidationException::withMessages([
                     'expense_date' => 'The expense date cannot be in the future.',
                 ]);
             }
 
-            if ($dateChanged && $expenseDate > $periodEnd) {
+            if ($postingMoves && $expenseDate > $periodEnd) {
                 throw ValidationException::withMessages([
                     'expense_date' => 'Expense date is after the first financial period end.',
                 ]);
             }
 
-            if ($dateChanged && $locked->reversed_at) {
+            if ($postingMoves && $locked->reversed_at) {
                 $reversal = $locked->reversed_at instanceof \DateTimeInterface
                     ? $locked->reversed_at->format('Y-m-d')
                     : substr((string) $locked->reversed_at, 0, 10);
@@ -2041,7 +2068,7 @@ class CompanyLedger
                 }
             }
 
-            if ($dateChanged && $locked->director_refunded_at) {
+            if ($postingMoves && $locked->director_refunded_at) {
                 $refunded = $locked->director_refunded_at instanceof \DateTimeInterface
                     ? $locked->director_refunded_at->format('Y-m-d')
                     : substr((string) $locked->director_refunded_at, 0, 10);
@@ -2052,7 +2079,7 @@ class CompanyLedger
                 }
             }
 
-            if ($dateChanged && $locked->company_expense_payment_id) {
+            if ($postingMoves && $locked->company_expense_payment_id) {
                 $paidOn = CompanyExpensePayment::where('user_id', $userId)
                     ->where('id', $locked->company_expense_payment_id)
                     ->value('paid_on');
@@ -2128,8 +2155,37 @@ class CompanyLedger
             }
 
             $dates = [$oldDate];
-            if ($dateChanged) {
+            if ($dateChanged || $categoryChanged) {
                 $dates[] = $expenseDate;
+            }
+            if ($categoryChanged) {
+                if ($locked->reversed_at) {
+                    $dates[] = $locked->reversed_at instanceof \DateTimeInterface
+                        ? $locked->reversed_at->format('Y-m-d')
+                        : substr((string) $locked->reversed_at, 0, 10);
+                }
+                if ($locked->director_refunded_at) {
+                    $dates[] = $locked->director_refunded_at instanceof \DateTimeInterface
+                        ? $locked->director_refunded_at->format('Y-m-d')
+                        : substr((string) $locked->director_refunded_at, 0, 10);
+                }
+                if ($locked->company_expense_payment_id) {
+                    $paidOn = CompanyExpensePayment::where('user_id', $userId)
+                        ->where('id', $locked->company_expense_payment_id)
+                        ->value('paid_on');
+                    if ($paidOn) {
+                        $dates[] = $paidOn instanceof \DateTimeInterface
+                            ? $paidOn->format('Y-m-d')
+                            : substr((string) $paidOn, 0, 10);
+                    }
+                }
+                foreach ($dates as $related) {
+                    if (is_string($related) && $related > now()->toDateString()) {
+                        throw ValidationException::withMessages([
+                            'category' => 'A payment, reversal, or director refund on this expense is dated in the future, so the category cannot change.',
+                        ]);
+                    }
+                }
             }
 
             $memoSkip = [
@@ -2196,6 +2252,9 @@ class CompanyLedger
                 $updates['expense_date'] = $expenseDate;
                 $updates['is_pre_incorporation'] = $expenseDate < $periodStart;
             }
+            if ($categoryChanged) {
+                $updates['category'] = $category;
+            }
             $locked->update($updates);
 
             foreach ($entries as $entry) {
@@ -2235,7 +2294,83 @@ class CompanyLedger
                     $line->update(['memo' => $memoReplacements[$memo]]);
                 }
             }
+
+            if ($categoryChanged) {
+                self::ensureChartForUserId($userId);
+                $posted = self::expenseJournalLines(
+                    (float) $locked->amount,
+                    (float) $locked->vat_amount,
+                    (bool) $locked->is_reverse_charge,
+                    (string) $locked->funded_by,
+                    $category,
+                    $description
+                );
+                foreach ($entries as $entry) {
+                    if ($entry->source_type === 'company_expense') {
+                        self::replaceJournalLines($userId, $entry, $posted);
+                    } elseif ($entry->source_type === 'company_expense_reversal') {
+                        self::replaceJournalLines($userId, $entry, self::swapSides($posted));
+                    }
+                }
+            }
         });
+    }
+
+    /**
+     * Replace one journal's lines. A bank match on a line whose side and amount
+     * stay the same is kept, including the statement line that points at it.
+     *
+     * @param  list<array{account_code: string, side: string, amount: float|int|string, memo?: ?string}>  $lines
+     */
+    private static function replaceJournalLines(int $userId, CompanyJournalEntry $entry, array $lines): void
+    {
+        $existing = CompanyJournalLine::where('user_id', $userId)
+            ->where('journal_entry_id', $entry->id)
+            ->lockForUpdate()
+            ->get();
+
+        $bankByKey = [];
+        foreach ($existing as $line) {
+            if ($line->bank_statement_line_id === null) {
+                continue;
+            }
+            $key = $line->side.'|'.number_format((float) $line->amount, 2, '.', '');
+            $bankByKey[$key][] = (int) $line->bank_statement_line_id;
+        }
+
+        CompanyJournalLine::where('user_id', $userId)
+            ->where('journal_entry_id', $entry->id)
+            ->delete();
+
+        foreach ($lines as $line) {
+            $amount = round((float) $line['amount'], 2);
+            if ($amount <= 0) {
+                continue;
+            }
+            $side = (string) $line['side'];
+            $key = $side.'|'.number_format($amount, 2, '.', '');
+            $bankId = null;
+            if (! empty($bankByKey[$key])) {
+                $bankId = array_shift($bankByKey[$key]);
+            }
+            $created = CompanyJournalLine::create([
+                'user_id' => $userId,
+                'journal_entry_id' => $entry->id,
+                'gl_account_id' => self::account($userId, (string) $line['account_code'])->id,
+                'side' => $side,
+                'amount' => $amount,
+                'memo' => $line['memo'] ?? null,
+                'bank_statement_line_id' => $bankId,
+            ]);
+            if ($bankId) {
+                CompanyBankStatementLine::where('user_id', $userId)
+                    ->where('id', $bankId)
+                    ->update([
+                        'matched_journal_line_id' => $created->id,
+                        'status' => 'matched',
+                    ]);
+            }
+        }
     }
 
     /**

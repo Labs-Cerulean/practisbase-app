@@ -51,4 +51,13 @@ class ExpenseTreatment
     {
         return self::forCategory($category) === self::CAPITAL;
     }
+
+    /**
+     * Tenth Schedule item 3: client hospitality and staff or officer entertainment.
+     * The VAT is not input tax. It stays in the cost. This is not a capital allowance.
+     */
+    public static function blocksInputVat(string $category): bool
+    {
+        return $category === 'meals';
+    }
 }

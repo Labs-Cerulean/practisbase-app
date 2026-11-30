@@ -75,6 +75,8 @@
                     ex-VAT €{{ number_format((float) $expense->amount, 2) }}
                     @if($expense->is_reverse_charge)
                         · RC VAT €{{ number_format((float) $expense->vat_amount, 2) }} (out=in)
+                    @elseif($expense->category === 'meals')
+                        · VAT €{{ number_format((float) $expense->vat_amount, 2) }} blocked, in the cost
                     @else
                         · VAT €{{ number_format((float) $expense->vat_amount, 2) }}
                     @endif
@@ -143,14 +145,25 @@
                 $descriptionValue = $correctingExpense
                     ? old('description', $expense->description)
                     : $expense->description;
+                $categoryValue = $correctingExpense
+                    ? old('category', $expense->category)
+                    : $expense->category;
             @endphp
             <form method="POST" action="/company/expenses/{{ $expense->id }}/correct" data-correct-date data-period-end="{{ $periodEnd }}" style="display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; width: 100%;">
                 @csrf
                 <input type="hidden" name="expense_id" value="{{ $expense->id }}">
                 <input type="date" name="expense_date" value="{{ $dateValue }}" max="{{ $dateMax }}" required aria-label="Expense date" style="padding: 0.35rem 0.5rem; border: 1px solid var(--border-light); border-radius: var(--radius-md); font-size: 0.8rem;">
+                <select name="category" aria-label="Expense category" @disabled($expense->category === 'computer') style="padding: 0.35rem 0.5rem; border: 1px solid var(--border-light); border-radius: var(--radius-md); font-size: 0.8rem; background: white;">
+                    @foreach($categories as $key => $label)
+                        @if($key === 'computer' && $expense->category !== 'computer')
+                            @continue
+                        @endif
+                        <option value="{{ $key }}" @selected($categoryValue === $key)>{{ $label }}</option>
+                    @endforeach
+                </select>
                 <input type="text" name="description" value="{{ $descriptionValue }}" maxlength="1000" required aria-label="Expense description" style="flex: 1; min-width: 10rem; padding: 0.35rem 0.5rem; border: 1px solid var(--border-light); border-radius: var(--radius-md); font-size: 0.8rem;">
                 <button type="submit" style="font-size: 0.8rem; font-weight: 600; background: var(--primary-navy); color: white; border: none; border-radius: var(--radius-md); padding: 0.4rem 0.7rem; cursor: pointer;">Save correction</button>
-                <span data-date-note style="flex-basis: 100%; font-size: 0.75rem; color: var(--text-muted);">A locked year cannot be changed. The date cannot be after today or after 31 December 2026.</span>
+                <span data-date-note style="flex-basis: 100%; font-size: 0.75rem; color: var(--text-muted);">A locked year cannot be changed. The date cannot be after today or after 31 December 2026. Changing the category rewrites this expense's account. A meal keeps the VAT in the cost. The amount, who paid, and the receipt stay.</span>
             </form>
             @if(!$expense->isReversed() && !$expense->supplier && $suppliers->isNotEmpty())
                 <form method="POST" action="/company/expenses/{{ $expense->id }}/supplier" style="display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center;">

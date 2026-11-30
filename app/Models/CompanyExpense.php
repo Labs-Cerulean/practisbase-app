@@ -17,11 +17,21 @@ class CompanyExpense extends Model
         'office' => 'Office & admin',
         'bank' => 'Bank & formation',
         'travel' => 'Travel',
+        'meals' => 'Meals',
         'general' => 'General / other',
     ];
 
     /** Standard Maltese VAT rate used for reverse-charge self-assessment. */
     public const REVERSE_CHARGE_RATE = 0.18;
+
+    /**
+     * Tenth Schedule item 3 blocks input VAT on client hospitality and on
+     * entertainment of employees and officers. The VAT stays in the cost.
+     */
+    public static function blocksInputVat(string $category): bool
+    {
+        return $category === 'meals';
+    }
 
     protected $fillable = [
         'user_id',

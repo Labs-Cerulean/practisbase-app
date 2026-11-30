@@ -89,7 +89,9 @@
                             <td style="padding: 0.85rem 1rem; border-bottom: 1px solid #f1f5f9;">{{ $expense->description }}</td>
                             <td style="padding: 0.85rem 1rem; border-bottom: 1px solid #f1f5f9; text-align: right; font-weight: 600;">
                                 €{{ number_format($expense->totalWithVat(), 2) }}
-                                @if($expense->vat_amount > 0)
+                                @if($expense->category === 'meals' && $expense->vat_amount > 0)
+                                    <div style="font-size: 0.75rem; color: var(--text-muted); font-weight: 500;">VAT €{{ number_format($expense->vat_amount, 2) }} blocked, in this cost</div>
+                                @elseif($expense->vat_amount > 0)
                                     <div style="font-size: 0.75rem; color: var(--text-muted); font-weight: 500;">ex VAT €{{ number_format($expense->amount, 2) }}</div>
                                 @endif
                             </td>

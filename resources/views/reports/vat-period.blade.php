@@ -38,6 +38,9 @@
         <tr><th>Article 10 sales (ex-VAT)</th><td>€{{ number_format($vatPeriod['art10_sales_subtotal'], 2) }}</td></tr>
         <tr><th>Output VAT</th><td>€{{ number_format($vatPeriod['output_vat'], 2) }}</td></tr>
         <tr><th>Input VAT (reclaimable in Art 10 periods)</th><td>€{{ number_format($vatPeriod['input_vat'], 2) }}</td></tr>
+        @if(($vatPeriod['blocked_meal_vat'] ?? 0) > 0.009)
+            <tr><th>Meal VAT blocked (in the cost, not reclaimed)</th><td>€{{ number_format($vatPeriod['blocked_meal_vat'], 2) }}</td></tr>
+        @endif
         <tr><th>Net VAT for period</th><td>€{{ number_format($vatPeriod['net_vat'], 2) }}{{ $vatPeriod['net_vat'] < 0 ? ' (reclaim)' : '' }}</td></tr>
         <tr><th>VAT payments logged in period</th><td>€{{ number_format($vatPeriod['vat_paid'], 2) }}</td></tr>
         <tr><th>VAT balance</th><td>€{{ number_format($vatPeriod['vat_balance'], 2) }}{{ $vatPeriod['vat_balance'] < 0 ? ' (refund / overpaid)' : '' }}</td></tr>

@@ -40,6 +40,8 @@ class CompanyChartOfAccounts
 
     public const DEPRECIATION = '6070';
 
+    public const MEALS = '6080';
+
     public const CORP_TAX_EXPENSE = '7000';
 
     /**
@@ -83,6 +85,7 @@ class CompanyChartOfAccounts
             ['account_code' => '6050', 'name' => 'Formation and registration', 'type' => 'expense', 'balance_sheet_category' => null, 'pl_group' => 'operating'],
             ['account_code' => '6060', 'name' => 'Travel', 'type' => 'expense', 'balance_sheet_category' => null, 'pl_group' => 'operating'],
             ['account_code' => '6070', 'name' => 'Depreciation and amortisation', 'type' => 'expense', 'balance_sheet_category' => null, 'pl_group' => 'operating'],
+            ['account_code' => '6080', 'name' => 'Meals', 'type' => 'expense', 'balance_sheet_category' => null, 'pl_group' => 'operating'],
             ['account_code' => '6990', 'name' => 'General expenses', 'type' => 'expense', 'balance_sheet_category' => null, 'pl_group' => 'operating'],
             ['account_code' => '7000', 'name' => 'Corporate tax expense', 'type' => 'expense', 'balance_sheet_category' => null, 'pl_group' => 'tax'],
         ];
@@ -101,6 +104,7 @@ class CompanyChartOfAccounts
             'formation', 'registration' => '6050',
             'travel' => '6060',
             'depreciation' => '6070',
+            'meals' => '6080',
             default => '6990',
         };
     }
