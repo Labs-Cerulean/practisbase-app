@@ -17,6 +17,7 @@ use App\Support\CompanyLedger;
 use App\Support\CompanyLiquidFunds;
 use App\Support\CompanyVatReturn;
 use Barryvdh\DomPDF\Facade\Pdf;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -88,15 +89,16 @@ class DeskController extends Controller
         $monthBilled = (float) ($monthRows->get('invoice')->total_sum ?? 0)
             - (float) ($monthRows->get('credit_note')->total_sum ?? 0);
 
-        CompanyLedger::ensureChart($user);
         $asOf = now()->toDateString();
         $periodStart = $profile->first_period_start->format('Y-m-d');
-        $pl = CompanyLedger::profitAndLoss($userId, $periodStart, $asOf);
-        $bs = CompanyLedger::balanceSheet($userId, $asOf, $periodStart, $pl);
+        $statements = CompanyLedger::financialStatements($userId, $periodStart, $asOf, $asOf, $user);
+        $pl = $statements['profit_and_loss'];
+        $bs = $statements['balance_sheet'];
 
-        $bankAccount = CompanyGlAccount::where('user_id', $userId)
-            ->where('account_code', '1000')
-            ->firstOrFail();
+        $bankAccount = $statements['accounts']->firstWhere('account_code', CompanyChartOfAccounts::BANK);
+        if (! $bankAccount) {
+            throw (new ModelNotFoundException)->setModel(CompanyGlAccount::class);
+        }
         $bankBalance = CompanyLedger::naturalBalance(
             $bankAccount,
             (float) (($bs['balances']['1000'] ?? 0))

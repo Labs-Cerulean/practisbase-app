@@ -16,6 +16,7 @@ use App\Models\CompanyPersonalReceipt;
 use App\Models\CompanyProfile;
 use App\Models\User;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
@@ -49,12 +50,25 @@ class CompanyLedger
     private static array $computerDepreciationSynced = [];
 
     /**
+     * Set only while one desk or Accounts page is being built.
+     * Holds that request's chart and its ledger balances so the page
+     * does not query them again. Null everywhere else, including after the page.
+     *
+     * @var array{balances: array<string, array<string, float>>, accounts: array<int, Collection<int, CompanyGlAccount>>}|null
+     */
+    private static ?array $reportMemo = null;
+
+    /**
      * Seed missing GL accounts in bulk (1–2 queries). Memoized per request —
      * never loop firstOrCreate (that is ~30 round-trips and times out on remote PG).
      */
     public static function ensureChart(User $user): void
     {
         if (isset(self::$chartReadyForUser[$user->id])) {
+            if (self::$reportMemo !== null) {
+                self::chartAccounts((int) $user->id);
+            }
+
             return;
         }
 
@@ -62,11 +76,15 @@ class CompanyLedger
 
         $definitions = CompanyChartOfAccounts::definitions();
         $codes = array_column($definitions, 'account_code');
-        $existing = CompanyGlAccount::where('user_id', $user->id)
-            ->whereIn('account_code', $codes)
-            ->pluck('account_code')
-            ->all();
-        $have = array_flip($existing);
+        if (self::$reportMemo !== null) {
+            $have = array_flip(self::chartAccounts((int) $user->id)->pluck('account_code')->all());
+        } else {
+            $existing = CompanyGlAccount::where('user_id', $user->id)
+                ->whereIn('account_code', $codes)
+                ->pluck('account_code')
+                ->all();
+            $have = array_flip($existing);
+        }
 
         $now = now();
         $insert = [];
@@ -89,6 +107,10 @@ class CompanyLedger
 
         if ($insert !== []) {
             CompanyGlAccount::insert($insert);
+            self::forgetMemoizedChart((int) $user->id);
+            if (self::$reportMemo !== null) {
+                self::chartAccounts((int) $user->id);
+            }
         }
 
         self::$chartReadyForUser[$user->id] = true;
@@ -98,10 +120,56 @@ class CompanyLedger
     public static function ensureChartForUserId(int $userId): void
     {
         if (isset(self::$chartReadyForUser[$userId])) {
+            if (self::$reportMemo !== null) {
+                self::chartAccounts($userId);
+            }
+
             return;
         }
 
         self::ensureChart(User::findOrFail($userId));
+    }
+
+    /**
+     * Profit and loss, balance sheet, trial balance, and the corporate-tax
+     * receipt for one company page. The chart is selected once. Settled books
+     * read ledger balances once. A journal posted while the page is built is
+     * read again, so the figures include that journal.
+     *
+     * @return array{
+     *     profit_and_loss: array<string, mixed>,
+     *     balance_sheet: array<string, mixed>,
+     *     trial_balance: array<string, mixed>,
+     *     company_tax: array<string, mixed>,
+     *     accounts: Collection<int, CompanyGlAccount>
+     * }
+     */
+    public static function financialStatements(int $userId, string $from, string $to, string $asOf, ?User $user = null): array
+    {
+        self::beginReportMemo();
+        try {
+            if ($user !== null && (int) $user->id === $userId) {
+                self::ensureChart($user);
+            } else {
+                self::ensureChartForUserId($userId);
+            }
+
+            self::syncComputerDepreciation($userId);
+            $companyTax = CompanyCorporateTax::sync($userId);
+            $profitAndLoss = self::profitSnapshot($userId, $from, $to);
+            $balanceSheet = self::balanceSheet($userId, $asOf, $from, $profitAndLoss);
+            $trialBalance = self::trialBalance($userId, $asOf, $balanceSheet['balances'] ?? null);
+
+            return [
+                'profit_and_loss' => $profitAndLoss,
+                'balance_sheet' => $balanceSheet,
+                'trial_balance' => $trialBalance,
+                'company_tax' => $companyTax,
+                'accounts' => self::chartAccounts($userId),
+            ];
+        } finally {
+            self::endReportMemo();
+        }
     }
 
     public static function assertDateOpen(int $userId, string $date): void
@@ -116,6 +184,15 @@ class CompanyLedger
 
     public static function account(int $userId, string $code): CompanyGlAccount
     {
+        if (self::$reportMemo !== null && isset(self::$reportMemo['accounts'][$userId])) {
+            $cached = self::$reportMemo['accounts'][$userId]->first(
+                fn (CompanyGlAccount $row) => $row->account_code === $code && $row->is_active
+            );
+            if ($cached) {
+                return $cached;
+            }
+        }
+
         $account = CompanyGlAccount::where('user_id', $userId)
             ->where('account_code', $code)
             ->where('is_active', true)
@@ -191,6 +268,7 @@ class CompanyLedger
         }
 
         return DB::transaction(function () use ($userId, $entryDate, $description, $normalized, $sourceType, $sourceId, $sourceKey) {
+            self::forgetMemoizedBalances();
             $entry = CompanyJournalEntry::create([
                 'user_id' => $userId,
                 'entry_date' => $entryDate,
@@ -214,7 +292,9 @@ class CompanyLedger
                 ]);
             }
 
-            return $entry->load('lines.account');
+            self::attachCachedAccounts($entry);
+
+            return $entry;
         });
     }
 
@@ -1426,6 +1506,30 @@ class CompanyLedger
      */
     public static function accountBalances(int $userId, ?string $asOfDate = null, ?string $fromDate = null): array
     {
+        $cached = self::memoizedBalances($userId, $asOfDate, $fromDate);
+        if ($cached !== null) {
+            return $cached;
+        }
+
+        if (self::$reportMemo !== null && $asOfDate && $fromDate) {
+            [$period, $cumulative] = self::queryBalanceWindows($userId, $asOfDate, $fromDate);
+            self::rememberBalances($userId, $asOfDate, $fromDate, $period);
+            self::rememberBalances($userId, $asOfDate, null, $cumulative);
+
+            return $period;
+        }
+
+        $balances = self::queryAccountBalances($userId, $asOfDate, $fromDate);
+        self::rememberBalances($userId, $asOfDate, $fromDate, $balances);
+
+        return $balances;
+    }
+
+    /**
+     * @return array<string, float>
+     */
+    private static function queryAccountBalances(int $userId, ?string $asOfDate, ?string $fromDate): array
+    {
         $query = CompanyJournalLine::query()
             ->selectRaw("company_gl_accounts.account_code as account_code, COALESCE(SUM(CASE WHEN company_journal_lines.side = 'debit' THEN company_journal_lines.amount ELSE -company_journal_lines.amount END), 0) as balance")
             ->join('company_journal_entries', 'company_journal_entries.id', '=', 'company_journal_lines.journal_entry_id')
@@ -1452,6 +1556,166 @@ class CompanyLedger
     }
 
     /**
+     * Period activity and the cumulative balance to the same day, in one pass.
+     * The period sum uses the same dates as queryAccountBalances($userId, $asOf, $from).
+     * The cumulative sum uses the same dates as queryAccountBalances($userId, $asOf).
+     *
+     * @return array{0: array<string, float>, 1: array<string, float>}
+     */
+    private static function queryBalanceWindows(int $userId, string $asOfDate, string $fromDate): array
+    {
+        $signed = "CASE WHEN company_journal_lines.side = 'debit' THEN company_journal_lines.amount ELSE -company_journal_lines.amount END";
+        $end = strlen($asOfDate) === 10 ? $asOfDate.' 23:59:59' : $asOfDate;
+        $rows = CompanyJournalLine::query()
+            ->selectRaw(
+                "company_gl_accounts.account_code as account_code, COALESCE(SUM({$signed}), 0) as balance_as_of, COALESCE(SUM(CASE WHEN company_journal_entries.entry_date >= ? THEN {$signed} ELSE 0 END), 0) as balance_period",
+                [$fromDate]
+            )
+            ->join('company_journal_entries', 'company_journal_entries.id', '=', 'company_journal_lines.journal_entry_id')
+            ->join('company_gl_accounts', 'company_gl_accounts.id', '=', 'company_journal_lines.gl_account_id')
+            ->where('company_journal_lines.user_id', $userId)
+            ->whereIn('company_journal_entries.status', ['posted', 'reconciled'])
+            ->where('company_journal_entries.entry_date', '<=', $end)
+            ->groupBy('company_gl_accounts.account_code')
+            ->get();
+
+        $period = [];
+        $cumulative = [];
+        foreach ($rows as $row) {
+            $code = (string) $row->account_code;
+            $cumulative[$code] = round((float) $row->balance_as_of, 2);
+            $period[$code] = round((float) $row->balance_period, 2);
+        }
+
+        return [$period, $cumulative];
+    }
+
+    /**
+     * @param  list<string>|null  $types
+     * @return Collection<int|string, CompanyGlAccount>
+     */
+    private static function accountsForReport(int $userId, ?array $types = null)
+    {
+        if (self::$reportMemo !== null) {
+            $accounts = self::chartAccounts($userId);
+            if ($types === null) {
+                return $accounts;
+            }
+
+            return $accounts
+                ->filter(fn (CompanyGlAccount $account) => in_array($account->type, $types, true))
+                ->values();
+        }
+
+        $query = CompanyGlAccount::where('user_id', $userId)->orderBy('account_code');
+        if ($types !== null) {
+            $query->whereIn('type', $types);
+        }
+
+        return $query->get();
+    }
+
+    /**
+     * @return Collection<int, CompanyGlAccount>
+     */
+    private static function chartAccounts(int $userId)
+    {
+        if (self::$reportMemo !== null && array_key_exists($userId, self::$reportMemo['accounts'])) {
+            return self::$reportMemo['accounts'][$userId];
+        }
+
+        $accounts = CompanyGlAccount::where('user_id', $userId)->orderBy('account_code')->get();
+        if (self::$reportMemo !== null) {
+            self::$reportMemo['accounts'][$userId] = $accounts;
+        }
+
+        return $accounts;
+    }
+
+    private static function beginReportMemo(): void
+    {
+        self::$reportMemo = [
+            'balances' => [],
+            'accounts' => [],
+        ];
+    }
+
+    private static function endReportMemo(): void
+    {
+        self::$reportMemo = null;
+    }
+
+    private static function balanceMemoKey(int $userId, ?string $asOfDate, ?string $fromDate): string
+    {
+        return $userId.'|'.($asOfDate ?? '').'|'.($fromDate ?? '');
+    }
+
+    /**
+     * @return array<string, float>|null
+     */
+    private static function memoizedBalances(int $userId, ?string $asOfDate, ?string $fromDate): ?array
+    {
+        if (self::$reportMemo === null) {
+            return null;
+        }
+
+        $key = self::balanceMemoKey($userId, $asOfDate, $fromDate);
+
+        return self::$reportMemo['balances'][$key] ?? null;
+    }
+
+    /**
+     * @param  array<string, float>  $balances
+     */
+    private static function rememberBalances(int $userId, ?string $asOfDate, ?string $fromDate, array $balances): void
+    {
+        if (self::$reportMemo === null) {
+            return;
+        }
+
+        $key = self::balanceMemoKey($userId, $asOfDate, $fromDate);
+        if (! array_key_exists($key, self::$reportMemo['balances'])) {
+            self::$reportMemo['balances'][$key] = $balances;
+        }
+    }
+
+    private static function forgetMemoizedBalances(): void
+    {
+        if (self::$reportMemo === null) {
+            return;
+        }
+
+        self::$reportMemo['balances'] = [];
+    }
+
+    private static function forgetMemoizedChart(int $userId): void
+    {
+        if (self::$reportMemo === null) {
+            return;
+        }
+
+        unset(self::$reportMemo['accounts'][$userId]);
+    }
+
+    private static function attachCachedAccounts(CompanyJournalEntry $entry): void
+    {
+        if (self::$reportMemo === null || ! isset(self::$reportMemo['accounts'][(int) $entry->user_id])) {
+            $entry->load(['lines.account']);
+
+            return;
+        }
+
+        $entry->load(['lines']);
+        $chart = self::$reportMemo['accounts'][(int) $entry->user_id]->keyBy('id');
+        foreach ($entry->lines as $line) {
+            $account = $chart->get($line->gl_account_id);
+            if ($account) {
+                $line->setRelation('account', $account);
+            }
+        }
+    }
+
+    /**
      * Natural balance for reporting: assets/expenses debit-positive; liability/equity/revenue credit-positive.
      */
     public static function naturalBalance(CompanyGlAccount $account, float $debitPositive): float
@@ -1469,7 +1733,7 @@ class CompanyLedger
     {
         self::ensureChartForUserId($userId);
         $balances ??= self::accountBalances($userId, $asOfDate);
-        $accounts = CompanyGlAccount::where('user_id', $userId)->orderBy('account_code')->get();
+        $accounts = self::accountsForReport($userId);
         $rows = [];
         $totalDebit = 0.0;
         $totalCredit = 0.0;
@@ -1583,7 +1847,7 @@ class CompanyLedger
             ];
         }
 
-        $entry->load(['lines.account']);
+        self::attachCachedAccounts($entry);
         $currentAmount = self::corporateTaxProvisionAmount($entry);
         $currentDate = $entry->entry_date instanceof \DateTimeInterface
             ? $entry->entry_date->format('Y-m-d')
@@ -1712,6 +1976,7 @@ class CompanyLedger
     private static function deleteCorporateTaxProvision(int $userId, CompanyJournalEntry $entry): void
     {
         DB::transaction(function () use ($userId, $entry) {
+            self::forgetMemoizedBalances();
             CompanyJournalLine::where('user_id', $userId)
                 ->where('journal_entry_id', $entry->id)
                 ->delete();
@@ -1750,6 +2015,7 @@ class CompanyLedger
 
         $entryId = $entry->id;
         DB::transaction(function () use ($userId, $entryId, $entryDate, $liability, $description, $memo, $debit, $credit) {
+            self::forgetMemoizedBalances();
             $debit->amount = $liability;
             $debit->memo = $memo;
             $debit->save();
@@ -1778,10 +2044,7 @@ class CompanyLedger
     {
         self::ensureChartForUserId($userId);
         $balances = self::accountBalances($userId, $to, $from);
-        $accounts = CompanyGlAccount::where('user_id', $userId)
-            ->whereIn('type', ['revenue', 'expense'])
-            ->orderBy('account_code')
-            ->get();
+        $accounts = self::accountsForReport($userId, ['revenue', 'expense']);
 
         $revenue = [];
         $costOfSales = [];
@@ -1858,7 +2121,7 @@ class CompanyLedger
         self::syncComputerDepreciation($userId);
         self::ensureChartForUserId($userId);
         $balances = self::accountBalances($userId, $asOfDate);
-        $accounts = CompanyGlAccount::where('user_id', $userId)->orderBy('account_code')->get()->keyBy('account_code');
+        $accounts = self::accountsForReport($userId)->keyBy('account_code');
 
         $groups = [
             'non_current_assets' => [],
