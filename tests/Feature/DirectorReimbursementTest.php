@@ -13,6 +13,7 @@ use App\Models\CompanyJournalLine;
 use App\Models\CompanyProfile;
 use App\Models\CompanySupplier;
 use App\Models\User;
+use App\Support\CatalogColumns;
 use App\Support\CompanyLedger;
 use App\Support\DirectorReimbursement;
 use App\Support\FiscalYearGuard;
@@ -751,6 +752,8 @@ class DirectorReimbursementTest extends TestCase
             $property->setAccessible(true);
             $property->setValue(null, []);
         }
+
+        CatalogColumns::forget();
     }
 
     private function createBooksTables(): void

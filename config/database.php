@@ -97,6 +97,12 @@ return [
             'prefix_indexes' => true,
             'search_path' => 'public',
             'sslmode' => env('DB_SSLMODE', 'prefer'),
+            // A named prepare costs three trips to the database per query
+            // (PREPARE, EXECUTE, DEALLOCATE). This sends the query and its
+            // bound parameters together in one trip.
+            'options' => extension_loaded('pdo_pgsql') ? [
+                (PHP_VERSION_ID >= 80400 ? \Pdo\Pgsql::ATTR_DISABLE_PREPARES : PDO::PGSQL_ATTR_DISABLE_PREPARES) => (bool) env('DB_PGSQL_DISABLE_PREPARES', true),
+            ] : [],
         ],
 
         'sqlsrv' => [

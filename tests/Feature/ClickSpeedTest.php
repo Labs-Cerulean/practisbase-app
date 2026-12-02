@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Invoice;
 use App\Models\User;
 use App\Support\CatalogColumns;
+use App\Support\DirectorReimbursement;
 use App\Support\FiscalYearGuard;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -156,6 +157,65 @@ class ClickSpeedTest extends TestCase
         $this->assertFalse(CatalogColumns::hasColumn('speed_beta', 'missing'));
         $this->assertSame($afterLoad, $queries);
         $this->assertGreaterThan(0, $afterLoad);
+    }
+
+    public function test_postgres_sends_each_query_and_its_bindings_in_one_trip(): void
+    {
+        if (! extension_loaded('pdo_pgsql')) {
+            $this->markTestSkipped('pdo_pgsql is not loaded.');
+        }
+
+        $key = PHP_VERSION_ID >= 80400 ? \Pdo\Pgsql::ATTR_DISABLE_PREPARES : \PDO::PGSQL_ATTR_DISABLE_PREPARES;
+        $options = config('database.connections.pgsql.options');
+
+        $this->assertIsArray($options);
+        $this->assertTrue($options[$key] ?? false);
+        $this->assertArrayNotHasKey(\PDO::ATTR_EMULATE_PREPARES, $options);
+    }
+
+    public function test_director_reimbursement_scan_does_not_ask_the_catalog_again(): void
+    {
+        foreach (['company_expenses', 'company_suppliers', 'company_expense_payments'] as $table) {
+            Schema::dropIfExists($table);
+        }
+        Schema::create('company_suppliers', function ($table) {
+            $table->id();
+            $table->unsignedBigInteger('user_id');
+            $table->string('name');
+        });
+        Schema::create('company_expense_payments', function ($table) {
+            $table->id();
+            $table->unsignedBigInteger('user_id');
+            $table->string('kind')->nullable();
+            $table->string('proof_path')->nullable();
+        });
+        Schema::create('company_expenses', function ($table) {
+            $table->id();
+            $table->unsignedBigInteger('user_id');
+            $table->unsignedBigInteger('company_supplier_id')->nullable();
+            $table->unsignedBigInteger('company_expense_payment_id')->nullable();
+            $table->string('funded_by')->nullable();
+            $table->string('category')->nullable();
+            $table->decimal('vat_amount', 12, 2)->default(0);
+            $table->boolean('is_reverse_charge')->default(false);
+            $table->date('director_refunded_at')->nullable();
+            $table->string('receipt_path')->nullable();
+            $table->string('supplier_invoice_number')->nullable();
+        });
+
+        CatalogColumns::forget();
+        DirectorReimbursement::allocateOutstanding(7, 'Nicholas');
+
+        $queries = [];
+        DB::listen(function ($query) use (&$queries) {
+            $queries[] = $query->sql;
+        });
+
+        DirectorReimbursement::allocateOutstanding(7, 'Nicholas');
+
+        $this->assertCount(1, $queries);
+        $this->assertStringContainsString('company_expenses', $queries[0]);
+        $this->assertStringContainsString('user_id', $queries[0]);
     }
 
     private function flushClosedYears(): void

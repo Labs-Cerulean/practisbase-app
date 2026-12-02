@@ -8,7 +8,6 @@ use App\Models\CompanyProfile;
 use App\Models\CompanySupplier;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -423,11 +422,11 @@ class DirectorReimbursement
             self::dateString($expense->director_refunded_at),
         ]);
 
-        if (Schema::hasTable('fiscal_years') && FiscalYearGuard::ensureOpenForDates($userId, $dates) !== null) {
+        if (CatalogColumns::hasTable('fiscal_years') && FiscalYearGuard::ensureOpenForDates($userId, $dates) !== null) {
             return false;
         }
 
-        if (! Schema::hasTable('company_books_locks')) {
+        if (! CatalogColumns::hasTable('company_books_locks')) {
             return true;
         }
 
@@ -453,21 +452,31 @@ class DirectorReimbursement
         return preg_match('/^\d{4}-\d{2}-\d{2}$/', $value) ? $value : '';
     }
 
+    /**
+     * The chart runs this before every company page, so the columns are read
+     * in one catalog query rather than one query per table and column.
+     */
     private static function schemaReady(): bool
     {
-        if (! Schema::hasTable('company_expenses')
-            || ! Schema::hasTable('company_suppliers')
-            || ! Schema::hasTable('company_expense_payments')) {
+        CatalogColumns::load([
+            'company_expenses',
+            'company_suppliers',
+            'company_expense_payments',
+            'fiscal_years',
+            'company_books_locks',
+        ]);
+
+        if (! CatalogColumns::hasTable('company_suppliers')) {
             return false;
         }
 
         foreach (['company_supplier_id', 'funded_by', 'company_expense_payment_id', 'director_refunded_at', 'receipt_path', 'supplier_invoice_number'] as $column) {
-            if (! Schema::hasColumn('company_expenses', $column)) {
+            if (! CatalogColumns::hasColumn('company_expenses', $column)) {
                 return false;
             }
         }
 
-        return Schema::hasColumn('company_expense_payments', 'kind')
-            && Schema::hasColumn('company_expense_payments', 'proof_path');
+        return CatalogColumns::hasColumn('company_expense_payments', 'kind')
+            && CatalogColumns::hasColumn('company_expense_payments', 'proof_path');
     }
 }
