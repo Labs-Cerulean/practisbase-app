@@ -26,46 +26,22 @@ class PlatformKpi
         $day14 = $now->copy()->addDays(14);
 
         $users = self::endUsersQuery();
-        $excludedCount = self::cohortCount('test');
-        $betaCount = self::cohortCount('beta');
-
-        $total = (clone $users)->count();
-        $free = (clone $users)->where(function ($q) {
-            $q->whereNull('tier')
-                ->orWhere('tier', TierPolicy::TIER_FREE)
-                ->orWhere('tier', ProfessionStart::PLAN_PENDING);
-        })->count();
+        $rollup = self::userRollup($now, $day7, $day30, $day14);
+        $total = $rollup['total'];
+        $free = $rollup['free'];
         $paid = max(0, $total - $free);
-
-        $signups7 = (clone $users)->where('created_at', '>=', $day7)->count();
-        $signups30 = (clone $users)->where('created_at', '>=', $day30)->count();
-
-        $onboarded = (clone $users)
-            ->whereNotNull('profession')
-            ->where('profession', '!=', '')
-            ->whereNotNull('employment_type')
-            ->where('employment_type', '!=', '')
-            ->whereNotNull('tier')
-            ->where('tier', '!=', '')
-            ->where('tier', '!=', ProfessionStart::PLAN_PENDING)
-            ->count();
-
-        $termsAccepted = (clone $users)->whereNotNull('terms_accepted_at')->count();
-
-        $betaUnlocked = (clone $users)->whereNotNull('beta_invite_code_id')->count();
-        $onTrial = (clone $users)->whereNotNull('trial_ends_at')->where('trial_ends_at', '>', $now)->count();
-        $trialExpiring = (clone $users)
-            ->whereNotNull('trial_ends_at')
-            ->where('trial_ends_at', '>', $now)
-            ->where('trial_ends_at', '<=', $day14)
-            ->count();
-        $promoApplied = (clone $users)->whereNotNull('applied_promotion_id')->count();
-        $creditBalance = (float) (clone $users)->sum('credit_balance');
-
-        $backupOverdue = (clone $users)->where(function ($q) use ($day7) {
-            $q->whereNull('last_data_backup_at')
-                ->orWhere('last_data_backup_at', '<', $day7);
-        })->count();
+        $signups7 = $rollup['signups_7'];
+        $signups30 = $rollup['signups_30'];
+        $onboarded = $rollup['onboarded'];
+        $termsAccepted = $rollup['terms_accepted'];
+        $betaUnlocked = $rollup['beta_unlocked'];
+        $onTrial = $rollup['on_trial'];
+        $trialExpiring = $rollup['trial_expiring'];
+        $promoApplied = $rollup['promo_applied'];
+        $creditBalance = $rollup['credit_balance'];
+        $backupOverdue = $rollup['backup_overdue'];
+        $excludedCount = $rollup['excluded_test'];
+        $betaCount = $rollup['beta'];
 
         $byTier = (clone $users)
             ->selectRaw("COALESCE(NULLIF(tier, ''), 'free') as tier_key, COUNT(*) as total")
@@ -342,30 +318,67 @@ class PlatformKpi
         return $q;
     }
 
-    private static function cohortCount(string $cohort): int
+    /**
+     * Every scalar user count for the platform page, in one pass.
+     * Counted users, beta users, and test users share the company-books filter.
+     * A missing cohort column stays at zero, the same as the separate counts did.
+     *
+     * @return array{
+     *     total: int, free: int, signups_7: int, signups_30: int, onboarded: int,
+     *     terms_accepted: int, beta_unlocked: int, on_trial: int, trial_expiring: int,
+     *     promo_applied: int, credit_balance: float, backup_overdue: int,
+     *     excluded_test: int, beta: int
+     * }
+     */
+    private static function userRollup(Carbon $now, Carbon $day7, Carbon $day30, Carbon $day14): array
     {
-        $q = User::query()->where(function ($q) {
+        $pending = ProfessionStart::PLAN_PENDING;
+        $freeTier = TierPolicy::TIER_FREE;
+        $counted = self::hasExcludeColumn() ? 'exclude_from_kpis IS NOT TRUE' : '1 = 1';
+
+        $query = User::query()->where(function ($q) {
             $q->where('company_books_enabled', false)->orWhereNull('company_books_enabled');
         });
 
-        if ($cohort === 'test') {
-            if (! self::hasExcludeColumn()) {
-                return 0;
-            }
+        $query->selectRaw("SUM(CASE WHEN {$counted} THEN 1 ELSE 0 END) as total")
+            ->selectRaw("SUM(CASE WHEN {$counted} AND (tier IS NULL OR tier = ? OR tier = ?) THEN 1 ELSE 0 END) as free_count", [$freeTier, $pending])
+            ->selectRaw("SUM(CASE WHEN {$counted} AND created_at >= ? THEN 1 ELSE 0 END) as signups_7", [$day7])
+            ->selectRaw("SUM(CASE WHEN {$counted} AND created_at >= ? THEN 1 ELSE 0 END) as signups_30", [$day30])
+            ->selectRaw("SUM(CASE WHEN {$counted} AND profession IS NOT NULL AND profession != '' AND employment_type IS NOT NULL AND employment_type != '' AND tier IS NOT NULL AND tier != '' AND tier != ? THEN 1 ELSE 0 END) as onboarded", [$pending])
+            ->selectRaw("SUM(CASE WHEN {$counted} AND terms_accepted_at IS NOT NULL THEN 1 ELSE 0 END) as terms_accepted")
+            ->selectRaw("SUM(CASE WHEN {$counted} AND beta_invite_code_id IS NOT NULL THEN 1 ELSE 0 END) as beta_unlocked")
+            ->selectRaw("SUM(CASE WHEN {$counted} AND trial_ends_at IS NOT NULL AND trial_ends_at > ? THEN 1 ELSE 0 END) as on_trial", [$now])
+            ->selectRaw("SUM(CASE WHEN {$counted} AND trial_ends_at IS NOT NULL AND trial_ends_at > ? AND trial_ends_at <= ? THEN 1 ELSE 0 END) as trial_expiring", [$now, $day14])
+            ->selectRaw("SUM(CASE WHEN {$counted} AND applied_promotion_id IS NOT NULL THEN 1 ELSE 0 END) as promo_applied")
+            ->selectRaw("COALESCE(SUM(CASE WHEN {$counted} THEN credit_balance ELSE 0 END), 0) as credit_balance")
+            ->selectRaw("SUM(CASE WHEN {$counted} AND (last_data_backup_at IS NULL OR last_data_backup_at < ?) THEN 1 ELSE 0 END) as backup_overdue", [$day7]);
 
-            return (int) $q->where('exclude_from_kpis', true)->count();
+        if (self::hasExcludeColumn()) {
+            $query->selectRaw('SUM(CASE WHEN exclude_from_kpis IS TRUE THEN 1 ELSE 0 END) as excluded_test');
+        }
+        if (self::hasMrrColumn()) {
+            $betaCounted = self::hasExcludeColumn() ? 'exclude_from_kpis IS NOT TRUE AND ' : '';
+            $query->selectRaw("SUM(CASE WHEN {$betaCounted}exclude_from_mrr IS TRUE THEN 1 ELSE 0 END) as beta_users");
         }
 
-        if ($cohort === 'beta') {
-            if (! self::hasMrrColumn()) {
-                return 0;
-            }
-            self::applyCountedScope($q);
+        $row = $query->first();
 
-            return (int) $q->where('exclude_from_mrr', true)->count();
-        }
-
-        return 0;
+        return [
+            'total' => (int) ($row->total ?? 0),
+            'free' => (int) ($row->free_count ?? 0),
+            'signups_7' => (int) ($row->signups_7 ?? 0),
+            'signups_30' => (int) ($row->signups_30 ?? 0),
+            'onboarded' => (int) ($row->onboarded ?? 0),
+            'terms_accepted' => (int) ($row->terms_accepted ?? 0),
+            'beta_unlocked' => (int) ($row->beta_unlocked ?? 0),
+            'on_trial' => (int) ($row->on_trial ?? 0),
+            'trial_expiring' => (int) ($row->trial_expiring ?? 0),
+            'promo_applied' => (int) ($row->promo_applied ?? 0),
+            'credit_balance' => (float) ($row->credit_balance ?? 0),
+            'backup_overdue' => (int) ($row->backup_overdue ?? 0),
+            'excluded_test' => (int) ($row->excluded_test ?? 0),
+            'beta' => (int) ($row->beta_users ?? 0),
+        ];
     }
 
     private static function applyCountedScope($query)

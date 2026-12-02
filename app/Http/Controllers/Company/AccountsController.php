@@ -10,10 +10,10 @@ use App\Models\CompanyJournalEntry;
 use App\Models\CompanyJournalLine;
 use App\Support\CompanyBooks;
 use App\Support\CompanyChartOfAccounts;
-use App\Support\CompanyCorporateTax;
 use App\Support\CompanyLedger;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 
 class AccountsController extends Controller
@@ -22,29 +22,25 @@ class AccountsController extends Controller
     {
         $user = Auth::user();
         $profile = CompanyBooks::ensureProfile($user);
-        CompanyLedger::ensureChart($user);
 
         $asOf = $request->input('as_of', now()->toDateString());
         $from = $request->input('from', $profile->first_period_start->format('Y-m-d'));
         $to = $request->input('to', $asOf);
 
-        $companyTax = CompanyCorporateTax::sync($user->id);
-        $profitAndLoss = CompanyLedger::profitAndLoss($user->id, $from, $to);
-        $balanceSheet = CompanyLedger::balanceSheet($user->id, $asOf, $from, $profitAndLoss);
-        $trialBalance = CompanyLedger::trialBalance($user->id, $asOf, $balanceSheet['balances'] ?? null);
+        $statements = CompanyLedger::financialStatements($user->id, $from, $to, $asOf, $user);
 
         return view('company.accounts.index', [
             'profile' => $profile,
             'asOf' => $asOf,
             'from' => $from,
             'to' => $to,
-            'trialBalance' => $trialBalance,
-            'profitAndLoss' => $profitAndLoss,
-            'balanceSheet' => $balanceSheet,
-            'companyTax' => $companyTax,
+            'trialBalance' => $statements['trial_balance'],
+            'profitAndLoss' => $statements['profit_and_loss'],
+            'balanceSheet' => $statements['balance_sheet'],
+            'companyTax' => $statements['company_tax'],
             'lock' => CompanyBooksLock::where('user_id', $user->id)->first(),
             'journalCount' => CompanyJournalEntry::where('user_id', $user->id)->count(),
-            'accountCount' => CompanyGlAccount::where('user_id', $user->id)->count(),
+            'accountCount' => $statements['accounts']->count(),
         ]);
     }
 
@@ -128,8 +124,8 @@ class AccountsController extends Controller
     }
 
     /**
-     * @param  \Illuminate\Support\Collection<int, CompanyClient>  $clients
-     * @return array{0: ?CompanyClient, 1: \Illuminate\Support\Collection<int, array<string, mixed>>, 2: float}
+     * @param  Collection<int, CompanyClient>  $clients
+     * @return array{0: ?CompanyClient, 1: Collection<int, array<string, mixed>>, 2: float}
      */
     private function arStatement(int $userId, $clients, int $clientId, string $from, string $to): array
     {
