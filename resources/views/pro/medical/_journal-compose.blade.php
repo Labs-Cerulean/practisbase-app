@@ -1,8 +1,16 @@
 <form action="/pro/medical/patients/{{ $patient->id }}/entries" method="POST" enctype="multipart/form-data" id="journal-compose-form"
       data-note-draft="{{ auth()->id() }}-{{ $patient->id }}-new"
+      data-draft-url="/pro/medical/patients/{{ $patient->id }}/note-draft"
+      data-draft-slot="new"
+      data-draft-commit="Save"
+      @if(! empty($composeDraft) && empty($composeNote)) data-draft-stored="1" @endif
       @if(! empty($composeNote)) data-note-draft-hold="1" @endif
       style="background: white; border: 1px solid var(--border-light); border-radius: var(--radius-lg); padding: 1.1rem 1.2rem; box-shadow: var(--shadow-sm);">
     @csrf
+    <div data-note-draft-status hidden style="margin-bottom: 0.75rem;">
+        <div data-note-draft-label style="font-weight: 800; color: #92400e;">Unsaved</div>
+        <div data-note-draft-hint style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.2rem;">Not stored yet. Keep this chart open.</div>
+    </div>
     <div data-note-draft-banner hidden style="background: #eff6ff; color: #1e3a8a; padding: 0.65rem 0.8rem; border-radius: var(--radius-md); margin-bottom: 0.75rem; font-size: 0.85rem; font-weight: 700;">Unsaved note restored.</div>
     <input type="hidden" name="entry_type" value="journal">
     <input type="hidden" name="title" value="">
@@ -13,12 +21,12 @@
 
     <div style="margin-bottom: 1rem;">
         <label style="display: block; font-weight: 600; margin-bottom: 0.4rem;" for="journal_entry_date">Date *</label>
-        <input type="date" name="entry_date" id="journal_entry_date" value="{{ old('entry_date', date('Y-m-d')) }}" max="{{ date('Y-m-d') }}" required style="width: 100%; padding: 0.75rem; border: 1px solid var(--border-light); border-radius: var(--radius-md);">
+        <input type="date" name="entry_date" id="journal_entry_date" value="{{ old('entry_date', data_get($composeDraft, 'entry_date', date('Y-m-d'))) }}" max="{{ date('Y-m-d') }}" required style="width: 100%; padding: 0.75rem; border: 1px solid var(--border-light); border-radius: var(--radius-md);">
     </div>
 
     @include('pro.medical._journal-template-fields', [
         'noteTemplate' => $noteTemplate ?? 'general',
-        'fieldValues' => old('fields', []),
+        'fieldValues' => old('fields', data_get($composeDraft, 'fields', [])),
         'templateCatalogue' => $templateCatalogue ?? [],
         'visible' => true,
         'seedDefaults' => true,
@@ -26,7 +34,7 @@
 
     <div style="margin-bottom: 1rem;">
         <label style="display: block; font-weight: 600; margin-bottom: 0.4rem;" for="journal_extra_body">Additional notes</label>
-        <textarea name="body" id="journal_extra_body" rows="3" style="width: 100%; padding: 0.75rem; border: 1px solid var(--border-light); border-radius: var(--radius-md);">{{ old('body') }}</textarea>
+        <textarea name="body" id="journal_extra_body" rows="3" style="width: 100%; padding: 0.75rem; border: 1px solid var(--border-light); border-radius: var(--radius-md);">{{ old('body', data_get($composeDraft, 'extra', data_get($composeDraft, 'body', ''))) }}</textarea>
     </div>
 
     <div style="margin-bottom: 1rem;">

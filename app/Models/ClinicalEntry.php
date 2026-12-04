@@ -43,6 +43,17 @@ class ClinicalEntry extends Model
         'certificate' => 'Medical certificate',
     ];
 
+    /**
+     * Autosaved consult text. Not a saved patient note.
+     * Kept out of TYPES so it cannot be created through the note form.
+     */
+    public const JOURNAL_DRAFT = 'journal_draft';
+
+    public function scopeExceptJournalDrafts($query)
+    {
+        return $query->where('entry_type', '!=', self::JOURNAL_DRAFT);
+    }
+
     /** Certificate / declaration kinds stored in encrypted payload (Medical). */
     public const CERTIFICATE_KINDS = [
         'certificate' => 'Certificate',
@@ -213,6 +224,6 @@ class ClinicalEntry extends Model
             return $medicines[0]['name'];
         }
 
-        return 'Prescription (' . $count . ' medicines)';
+        return 'Prescription ('.$count.' medicines)';
     }
 }

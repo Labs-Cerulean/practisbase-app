@@ -10,6 +10,7 @@ use App\Models\Patient;
 use App\Support\MedicalVaultCrypto;
 use App\Support\SimpleZipWriter;
 use App\Support\TenantStorage;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -21,7 +22,7 @@ class MedicalBackupController extends Controller
         return redirect('/exports/backup#medical');
     }
 
-    public function download(Request $request): StreamedResponse|\Illuminate\Http\RedirectResponse
+    public function download(Request $request): StreamedResponse|RedirectResponse
     {
         $user = Auth::user();
         $vault = MedicalVault::activeForUser($user->id);
@@ -71,13 +72,14 @@ class MedicalBackupController extends Controller
                 $patientPayload = MedicalVaultCrypto::decrypt($patient->payload_ciphertext, $patient->payload_nonce, $key);
             } catch (\Throwable) {
                 return back()->withErrors([
-                    'recovery_code' => 'Unable to decrypt patient ' . $patient->public_ref . '. Backup aborted.',
+                    'recovery_code' => 'Unable to decrypt patient '.$patient->public_ref.'. Backup aborted.',
                 ]);
             }
 
             $entriesOut = [];
             $entries = ClinicalEntry::where('user_id', $user->id)
                 ->where('patient_id', $patient->id)
+                ->exceptJournalDrafts()
                 ->orderBy('id')
                 ->get();
 
@@ -86,7 +88,7 @@ class MedicalBackupController extends Controller
                     $entryPayload = MedicalVaultCrypto::decrypt($entry->payload_ciphertext, $entry->payload_nonce, $key);
                 } catch (\Throwable) {
                     return back()->withErrors([
-                        'recovery_code' => 'Unable to decrypt a clinical entry for ' . $patient->public_ref . '. Backup aborted.',
+                        'recovery_code' => 'Unable to decrypt a clinical entry for '.$patient->public_ref.'. Backup aborted.',
                     ]);
                 }
 
@@ -103,12 +105,12 @@ class MedicalBackupController extends Controller
                         $plainBytes = MedicalVaultCrypto::decryptBytes($cipherBytes, $attachment->file_nonce, $key);
                     } catch (\Throwable) {
                         return back()->withErrors([
-                            'recovery_code' => 'Unable to decrypt an attachment for ' . $patient->public_ref . '. Backup aborted.',
+                            'recovery_code' => 'Unable to decrypt an attachment for '.$patient->public_ref.'. Backup aborted.',
                         ]);
                     }
 
-                    $safeName = preg_replace('/[^A-Za-z0-9._-]+/', '_', $meta['original_name'] ?? ('file-' . $attachment->id)) ?: ('file-' . $attachment->id);
-                    $relPath = 'patients/' . $patient->public_ref . '/attachments/' . $attachment->id . '_' . $safeName;
+                    $safeName = preg_replace('/[^A-Za-z0-9._-]+/', '_', $meta['original_name'] ?? ('file-'.$attachment->id)) ?: ('file-'.$attachment->id);
+                    $relPath = 'patients/'.$patient->public_ref.'/attachments/'.$attachment->id.'_'.$safeName;
                     $zip->addFile($relPath, $plainBytes);
 
                     $attachmentMeta[] = [
@@ -137,7 +139,7 @@ class MedicalBackupController extends Controller
             ];
 
             $zip->addFile(
-                'patients/' . $patient->public_ref . '/patient.json',
+                'patients/'.$patient->public_ref.'/patient.json',
                 json_encode($patientRecord, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
             );
 
@@ -153,7 +155,7 @@ class MedicalBackupController extends Controller
         $vault->forceFill(['last_backup_at' => now()])->save();
 
         $binary = $zip->finish();
-        $filename = 'practisbase-medical-backup-' . now()->format('Y-m-d-His') . '.zip';
+        $filename = 'practisbase-medical-backup-'.now()->format('Y-m-d-His').'.zip';
 
         return response()->streamDownload(function () use ($binary) {
             echo $binary;

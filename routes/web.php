@@ -327,6 +327,7 @@ Route::middleware(['auth', 'terms', 'verified', 'onboarded', 'company_shell'])->
             Route::post('/patients/{patient}/restore', [PatientController::class, 'restore']);
             Route::put('/patients/{patient}/billing-link', [PatientController::class, 'updateBillingLink']);
             Route::post('/patients/{patient}/billing-client', [PatientController::class, 'createBillingClient']);
+            Route::post('/patients/{patient}/note-draft', [ClinicalEntryController::class, 'storeJournalDraft'])->middleware('throttle:90,1');
             Route::get('/patients/{patient}/entries/create', [ClinicalEntryController::class, 'create']);
             Route::post('/patients/{patient}/entries', [ClinicalEntryController::class, 'store']);
             Route::get('/patients/{patient}/entries/{entry}/edit', [ClinicalEntryController::class, 'edit']);
