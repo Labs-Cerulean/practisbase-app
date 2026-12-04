@@ -25,3 +25,7 @@ _ide_helper.php
 Homestead.json
 Homestead.yaml
 Thumbs.db
+.railway/
+*.dump
+*.dump.partial
+*.dump.sha256
