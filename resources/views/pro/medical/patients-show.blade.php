@@ -317,7 +317,7 @@
             </div>
 
             @if($tabKey === 'journal' && ! $patient->archived_at)
-                <div id="journal-compose" style="{{ ($composeNote ?? false) ? '' : 'display:none;' }} margin-bottom: 0.85rem;">
+                <div id="journal-compose" style="{{ ($composeNote ?? false) || !empty($composeDraft) ? '' : 'display:none;' }} margin-bottom: 0.85rem;">
                     @include('pro.medical._journal-compose', [
                         'patient' => $patient,
                         'noteTemplate' => $noteTemplate ?? 'general',

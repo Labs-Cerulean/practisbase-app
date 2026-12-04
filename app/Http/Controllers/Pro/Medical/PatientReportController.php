@@ -8,6 +8,7 @@ use App\Models\Patient;
 use App\Support\DocxDocument;
 use App\Support\MedicalVaultCrypto;
 use App\Support\PatientReport;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Str;
 
@@ -30,6 +31,7 @@ class PatientReportController extends Controller
         $history = [];
         $entries = ClinicalEntry::where('user_id', $user->id)
             ->where('patient_id', $patient->id)
+            ->exceptJournalDrafts()
             ->whereNull('archived_at')
             ->orderBy('entry_date')
             ->orderBy('id')
@@ -62,7 +64,7 @@ class PatientReportController extends Controller
         $dobFormatted = $dob;
         if ($dob !== '') {
             try {
-                $dobFormatted = \Illuminate\Support\Carbon::parse($dob)->format('d M Y');
+                $dobFormatted = Carbon::parse($dob)->format('d M Y');
             } catch (\Throwable) {
                 $dobFormatted = $dob;
             }

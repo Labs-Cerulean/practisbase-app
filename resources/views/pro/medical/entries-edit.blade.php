@@ -34,11 +34,18 @@
         @endif
         <form action="/pro/medical/patients/{{ $patient->id }}/entries/{{ $entry->id }}" method="POST" enctype="multipart/form-data"
               @if($isJournal) data-note-draft="{{ auth()->id() }}-{{ $patient->id }}-{{ $entry->id }}" @endif
+              @if($isJournal) data-draft-url="/pro/medical/patients/{{ $patient->id }}/note-draft" @endif
+              @if($isJournal) data-draft-slot="entry:{{ $entry->id }}" @endif
+              @if($isJournal) data-draft-commit="Save changes" @endif
+              @if($isJournal && !empty($journalDraftStored) && !$errors->any()) data-draft-stored="1" @endif
               @if($isJournal && $errors->any()) data-note-draft-hold="1" @endif>
             @csrf
             @method('PUT')
             @if($isJournal)
-                <div data-note-draft-banner hidden style="background: #eff6ff; color: #1e3a8a; padding: 0.65rem 0.8rem; border-radius: var(--radius-md); margin-bottom: 0.75rem; font-size: 0.85rem; font-weight: 700;">Unsaved note restored.</div>
+                <div data-note-draft-status hidden style="margin: -0.15rem 0 0.65rem; font-size: 0.75rem; line-height: 1.3;">
+                    <span data-note-draft-label style="font-weight: 700; color: #92400e;">Unsaved</span>
+                    <span data-note-draft-hint style="color: var(--text-muted); margin-left: 0.35rem;">Not stored yet. Keep this chart open.</span>
+                </div>
             @endif
             <input type="hidden" name="entry_type" value="{{ $entry->entry_type }}">
 
@@ -51,7 +58,7 @@
 
             <div style="margin-bottom: 1rem;">
                 <label style="display: block; font-weight: 600; margin-bottom: 0.4rem;">Date *</label>
-                <input type="date" name="entry_date" value="{{ old('entry_date', $entry->entry_date->format('Y-m-d')) }}" max="{{ date('Y-m-d') }}" required style="width: 100%; padding: 0.75rem; border: 1px solid var(--border-light); border-radius: var(--radius-md);">
+                <input type="date" name="entry_date" value="{{ old('entry_date', $journalDraftDate ?? $entry->entry_date->format('Y-m-d')) }}" max="{{ date('Y-m-d') }}" required style="width: 100%; padding: 0.75rem; border: 1px solid var(--border-light); border-radius: var(--radius-md);">
             </div>
 
             @if($entry->entry_type === 'certificate')

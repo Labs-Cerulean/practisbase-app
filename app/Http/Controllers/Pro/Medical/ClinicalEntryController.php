@@ -8,8 +8,10 @@ use App\Models\ClinicalEntry;
 use App\Models\MedicalVault;
 use App\Models\Patient;
 use App\Models\PrescriptionCatalogItem;
+use App\Models\User;
 use App\Support\ClinicalNoteTemplates;
 use App\Support\IssueCode;
+use App\Support\JournalNoteDraft;
 use App\Support\MedicalVaultCrypto;
 use App\Support\TenantStorage;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -18,6 +20,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class ClinicalEntryController extends Controller
 {
@@ -220,7 +223,7 @@ class ClinicalEntryController extends Controller
         }
 
         if (! $entry->isEditable()) {
-            return redirect('/pro/medical/patients/' . $patient->id)
+            return redirect('/pro/medical/patients/'.$patient->id)
                 ->withErrors(['entry' => 'This document was stamped and issued. It can no longer be edited.']);
         }
 
@@ -231,6 +234,27 @@ class ClinicalEntryController extends Controller
 
         $payload = MedicalVaultCrypto::decrypt($entry->payload_ciphertext, $entry->payload_nonce, $key);
         $patientPayload = MedicalVaultCrypto::decrypt($patient->payload_ciphertext, $patient->payload_nonce, $key);
+
+        $journalDraftStored = false;
+        $journalDraftDate = null;
+        if ($entry->entry_type === 'journal' && ! session()->has('errors')) {
+            $draft = JournalNoteDraft::present(
+                $user->id,
+                $patient->id,
+                $key,
+                JournalNoteDraft::slotForEntry($entry->id),
+                $entry
+            );
+            if (is_array($draft)) {
+                $journalDraftStored = true;
+                $payload['fields'] = is_array($draft['fields'] ?? null) ? $draft['fields'] : [];
+                $payload['extra'] = (string) ($draft['extra'] ?? $draft['body'] ?? '');
+                if (trim((string) ($draft['template'] ?? '')) !== '') {
+                    $payload['template'] = $draft['template'];
+                }
+                $journalDraftDate = $draft['entry_date'] ?? null;
+            }
+        }
 
         $payloadTemplate = (string) ($payload['template'] ?? '');
         $noteTemplate = old('note_template');
@@ -252,7 +276,86 @@ class ClinicalEntryController extends Controller
             'noteTemplate' => $noteTemplate,
             'fieldValues' => is_array($payload['fields'] ?? null) ? $payload['fields'] : [],
             'templateCatalogue' => $catalogue,
+            'journalDraftStored' => $journalDraftStored,
+            'journalDraftDate' => $journalDraftDate,
         ]);
+    }
+
+    public function storeJournalDraft(Request $request, Patient $patient)
+    {
+        $user = Auth::user();
+        if ($patient->user_id !== $user->id) {
+            abort(403);
+        }
+
+        if ($patient->isArchived()) {
+            return response()->json([
+                'ok' => false,
+                'stored' => false,
+                'message' => 'Restore this patient before keeping a draft.',
+            ], 422);
+        }
+
+        $vault = MedicalVault::activeForUser($user->id);
+        $key = MedicalVaultCrypto::keyFromSession(session('medical_vault_key'));
+        if (! $vault || ! $key) {
+            return response()->json([
+                'ok' => false,
+                'stored' => false,
+                'message' => 'Vault is locked.',
+            ], 423);
+        }
+
+        $slot = (string) $request->input('slot', JournalNoteDraft::SLOT_NEW);
+        if (! $this->draftSlotAllowed($user->id, $patient->id, $slot)) {
+            abort(404);
+        }
+
+        if ($request->input('entry_date') === '') {
+            $request->merge(['entry_date' => null]);
+        }
+
+        $validated = $request->validate([
+            'entry_date' => 'nullable|date|before_or_equal:today',
+            'title' => 'nullable|string|max:255',
+            'body' => 'nullable|string|max:20000',
+            'note_template' => 'nullable|string|max:64',
+            'fields' => 'nullable|array|max:80',
+            'fields.*' => 'nullable|string|max:10000',
+        ]);
+
+        try {
+            $stored = JournalNoteDraft::remember(
+                $user->id,
+                $vault->id,
+                $patient->id,
+                $key,
+                $slot,
+                $validated
+            );
+        } catch (LockTimeoutException) {
+            return response()->json(['ok' => false, 'stored' => false], 409);
+        }
+
+        return response()->json(['ok' => true, 'stored' => $stored]);
+    }
+
+    private function draftSlotAllowed(int $userId, int $patientId, string $slot): bool
+    {
+        if ($slot === JournalNoteDraft::SLOT_NEW) {
+            return true;
+        }
+
+        if (! preg_match('/^entry:(\d+)$/', $slot, $match)) {
+            return false;
+        }
+
+        return ClinicalEntry::query()
+            ->where('user_id', $userId)
+            ->where('patient_id', $patientId)
+            ->where('id', (int) $match[1])
+            ->where('entry_type', 'journal')
+            ->exists();
     }
 
     public function update(Request $request, Patient $patient, ClinicalEntry $entry)
@@ -266,7 +369,7 @@ class ClinicalEntryController extends Controller
         }
 
         if (! $entry->isEditable()) {
-            return redirect('/pro/medical/patients/' . $patient->id)
+            return redirect('/pro/medical/patients/'.$patient->id)
                 ->withErrors(['entry' => 'This document was stamped and issued. It can no longer be edited.']);
         }
 
@@ -311,7 +414,7 @@ class ClinicalEntryController extends Controller
         $user = Auth::user();
         $this->assertOwned($user->id, $patient, $entry);
 
-        return redirect('/pro/medical/patients/' . $patient->id)
+        return redirect('/pro/medical/patients/'.$patient->id)
             ->withErrors(['entry' => 'Stamp & issue must be submitted with the button on this page (not by opening or refreshing the stamp URL). Use Stamp & issue below.']);
     }
 
@@ -355,21 +458,21 @@ class ClinicalEntryController extends Controller
             ->with('issued_type', $entry->entry_type);
     }
 
-    private function validateEntryPayload(Request $request, \App\Models\User $user, bool $updating = false): array
+    private function validateEntryPayload(Request $request, User $user, bool $updating = false): array
     {
         $type = $request->input('entry_type');
         $allowedTemplates = array_keys(ClinicalNoteTemplates::optionsForUser($user));
         $allowedTemplates[] = ClinicalNoteTemplates::GYNAE_OBS;
 
         $rules = [
-            'entry_type' => 'required|in:' . implode(',', array_keys(ClinicalEntry::TYPES)),
+            'entry_type' => 'required|in:'.implode(',', array_keys(ClinicalEntry::TYPES)),
             'entry_date' => 'required|date|before_or_equal:today',
             'title' => 'nullable|string|max:255',
             'body' => 'nullable|string|max:20000',
             'note_template' => ['nullable', Rule::in($allowedTemplates)],
             'fields' => 'nullable|array',
             'fields.*' => 'nullable|string|max:10000',
-            'attachment' => 'nullable|file|max:' . ClinicalAttachment::MAX_KILOBYTES . '|mimetypes:' . implode(',', ClinicalAttachment::ALLOWED_MIMES),
+            'attachment' => 'nullable|file|max:'.ClinicalAttachment::MAX_KILOBYTES.'|mimetypes:'.implode(',', ClinicalAttachment::ALLOWED_MIMES),
         ];
 
         if ($type === 'journal') {
@@ -424,7 +527,7 @@ class ClinicalEntryController extends Controller
             }
 
             if ($medicines === []) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
+                throw ValidationException::withMessages([
                     'medicines' => 'Add at least one medicine with a name.',
                 ]);
             }
@@ -447,7 +550,7 @@ class ClinicalEntryController extends Controller
             $composed = ClinicalNoteTemplates::composeBodyFromDefs($resolved['fields'], $fields, $extraBody !== '' ? $extraBody : null);
 
             if ($composed === '') {
-                throw \Illuminate\Validation\ValidationException::withMessages([
+                throw ValidationException::withMessages([
                     'body' => 'Add at least one consult field or a free-text note for this patient note.',
                 ]);
             }
@@ -516,7 +619,7 @@ class ClinicalEntryController extends Controller
         ], $key);
 
         $storageDir = TenantStorage::medicalAttachmentsPath($userId, $vaultId);
-        $storagePath = $storageDir . '/' . Str::uuid()->toString() . '.bin';
+        $storagePath = $storageDir.'/'.Str::uuid()->toString().'.bin';
         TenantStorage::disk()->put($storagePath, $encryptedFile['ciphertext']);
 
         ClinicalAttachment::create([
@@ -537,6 +640,10 @@ class ClinicalEntryController extends Controller
     {
         if ($patient->user_id !== $userId || $entry->user_id !== $userId || $entry->patient_id !== $patient->id) {
             abort(403);
+        }
+
+        if ($entry->entry_type === ClinicalEntry::JOURNAL_DRAFT) {
+            abort(404);
         }
     }
 

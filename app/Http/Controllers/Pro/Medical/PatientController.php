@@ -3,22 +3,24 @@
 namespace App\Http\Controllers\Pro\Medical;
 
 use App\Http\Controllers\Controller;
+use App\Models\Client;
 use App\Models\ClinicalAttachment;
 use App\Models\ClinicalEntry;
 use App\Models\ClinicalLabel;
 use App\Models\ClinicalLibraryDocument;
-use App\Models\Client;
 use App\Models\MedicalVault;
 use App\Models\Patient;
 use App\Models\PatientAction;
 use App\Support\ClinicalNoteTemplates;
 use App\Support\ClinicDeskSchema;
+use App\Support\JournalNoteDraft;
 use App\Support\MedicalVaultCrypto;
 use App\Support\PatientIdentity;
 use App\Support\PatientIdentitySeal;
 use App\Support\TierPolicy;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -54,6 +56,7 @@ class PatientController extends Controller
         if ($patientIds->isNotEmpty()) {
             $entryStats = ClinicalEntry::where('user_id', $user->id)
                 ->whereIn('patient_id', $patientIds)
+                ->exceptJournalDrafts()
                 ->whereNull('archived_at')
                 ->selectRaw('patient_id, entry_type, COUNT(*) as total, MAX(entry_date) as last_seen')
                 ->groupBy('patient_id', 'entry_type')
@@ -121,7 +124,7 @@ class PatientController extends Controller
             $dobFormatted = '';
             if ($dob) {
                 try {
-                    $dobFormatted = \Illuminate\Support\Carbon::parse($dob)->format('d/m/Y');
+                    $dobFormatted = Carbon::parse($dob)->format('d/m/Y');
                 } catch (\Throwable) {
                     $dobFormatted = (string) $dob;
                 }
@@ -371,7 +374,7 @@ class PatientController extends Controller
 
         if (! $user->canAddClient()) {
             return back()->withErrors([
-                'billing_client' => 'Free / Practice plans allow ' . TierPolicy::FREE_CLIENT_LIFETIME_CAP . ' lifetime clients. Upgrade to Standard or Full Pro, or unlink/archive is not enough — deletes do not free a slot.',
+                'billing_client' => 'Free / Practice plans allow '.TierPolicy::FREE_CLIENT_LIFETIME_CAP.' lifetime clients. Upgrade to Standard or Full Pro, or unlink/archive is not enough — deletes do not free a slot.',
             ]);
         }
 
@@ -449,6 +452,7 @@ class PatientController extends Controller
 
         $entries = ClinicalEntry::where('user_id', $user->id)
             ->where('patient_id', $patient->id)
+            ->exceptJournalDrafts()
             ->orderByDesc('entry_date')
             ->orderByDesc('id')
             ->get()
@@ -539,6 +543,9 @@ class PatientController extends Controller
         $libraryDocuments = $clinicDeskReady
             ? $this->libraryTitles($user->id, $key)
             : [];
+        $composeDraft = ($key && ! $patient->isArchived())
+            ? JournalNoteDraft::present($user->id, $patient->id, $key, JournalNoteDraft::SLOT_NEW)
+            : null;
 
         return view('pro.medical.patients-show', [
             'patient' => $patient,
@@ -552,8 +559,9 @@ class PatientController extends Controller
             'composeNote' => (bool) $composeNote,
             'noteTemplate' => ClinicalNoteTemplates::normalizeForUser(
                 $user,
-                old('note_template', $user->clinical_note_template ?? ClinicalNoteTemplates::GENERAL)
+                old('note_template', (is_array($composeDraft) ? ($composeDraft['template'] ?? null) : null) ?: ($user->clinical_note_template ?? ClinicalNoteTemplates::GENERAL))
             ),
+            'composeDraft' => $composeDraft,
             'templateCatalogue' => ClinicalNoteTemplates::catalogueForUser($user),
             'labels' => $labels,
             'actions' => $actions,
@@ -584,7 +592,7 @@ class PatientController extends Controller
                 $dobFmt = '';
                 if ($dob !== '') {
                     try {
-                        $dobFmt = \Illuminate\Support\Carbon::parse($dob)->format('d M Y');
+                        $dobFmt = Carbon::parse($dob)->format('d M Y');
                     } catch (\Throwable) {
                         $dobFmt = $dob;
                     }
@@ -684,7 +692,7 @@ class PatientController extends Controller
         }
         $patient->save();
 
-        return redirect('/pro/medical/patients/' . $patient->id)
+        return redirect('/pro/medical/patients/'.$patient->id)
             ->with('success', 'Patient record updated.');
     }
 
