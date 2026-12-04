@@ -56,7 +56,6 @@
             form.setAttribute('data-draft-bound', '1');
             var key = 'pb-note:' + form.getAttribute('data-note-draft');
             var url = form.getAttribute('data-draft-url') || '';
-            var banner = form.querySelector('[data-note-draft-banner]');
             var statusBox = form.querySelector('[data-note-draft-status]');
             var statusLabel = form.querySelector('[data-note-draft-label]');
             var statusHint = form.querySelector('[data-note-draft-hint]');
@@ -118,6 +117,7 @@
                 if (stopped || !url || gen !== generation) return;
                 clearTimeout(retryTimer);
                 saveLocal();
+                var posted = JSON.stringify(requestBody());
                 if (inflight) inflight.abort();
                 var ctrl = new AbortController();
                 inflight = ctrl;
@@ -131,7 +131,7 @@
                         'Content-Type': 'application/json',
                         'X-CSRF-TOKEN': tokenMeta ? (tokenMeta.getAttribute('content') || '') : ''
                     },
-                    body: JSON.stringify(requestBody())
+                    body: posted
                 }).then(function (res) {
                     if (!res.ok) throw new Error('draft');
                     return res.json();
@@ -139,6 +139,16 @@
                     if (ctrl !== inflight || gen !== generation || stopped) return;
                     inflight = null;
                     if (!result || result.ok !== true || typeof result.stored !== 'boolean') throw new Error('draft');
+                    if (JSON.stringify(requestBody()) !== posted) {
+                        showStatus(false);
+                        if (!timer) {
+                            generation += 1;
+                            var next = generation;
+                            attempt = 0;
+                            timer = setTimeout(function () { send(next); }, 400);
+                        }
+                        return;
+                    }
                     attempt = 0;
                     if (result.stored && meaningful(collect(form))) showStatus(true);
                     else hideStatus();
@@ -190,7 +200,6 @@
                     });
                 }
                 if (snapshot(form) === before) return 'same';
-                if (banner) banner.hidden = false;
                 document.dispatchEvent(new CustomEvent('note-draft-restored'));
                 return 'changed';
             }

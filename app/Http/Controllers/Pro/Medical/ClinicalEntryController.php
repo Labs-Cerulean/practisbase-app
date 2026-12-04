@@ -122,10 +122,6 @@ class ClinicalEntryController extends Controller
             return Cache::lock('entry-store:'.$patient->id, 20)->block(8, function () use ($request, $user, $vault, $key, $patient, $validated, $payload) {
                 $duplicate = $this->recentDuplicateEntry($patient, $key, $validated['entry_type'], $payload);
                 if ($duplicate) {
-                    if ($validated['entry_type'] === 'journal') {
-                        JournalNoteDraft::forget($user->id, $patient->id, $key, JournalNoteDraft::SLOT_NEW);
-                    }
-
                     return redirect('/pro/medical/patients/'.$patient->id.'#tab-'.$validated['entry_type'])
                         ->with('success', 'That entry was just saved. A second copy was not created.')
                         ->with('clear_note_draft', $validated['entry_type'] === 'journal' ? $user->id.'-'.$patient->id.'-new' : null);
@@ -145,10 +141,6 @@ class ClinicalEntryController extends Controller
                     'issued_by_user_id' => null,
                     'issue_code' => null,
                 ]);
-
-                if ($validated['entry_type'] === 'journal') {
-                    JournalNoteDraft::forget($user->id, $patient->id, $key, JournalNoteDraft::SLOT_NEW);
-                }
 
                 if ($request->hasFile('attachment')) {
                     $this->storeAttachmentFile($request, $user->id, $vault->id, $patient->id, $entry->id, $key);
@@ -396,10 +388,6 @@ class ClinicalEntryController extends Controller
         $entry->payload_ciphertext = $encrypted['ciphertext'];
         $entry->payload_nonce = $encrypted['nonce'];
         $entry->save();
-
-        if ($entry->entry_type === 'journal') {
-            JournalNoteDraft::forget($user->id, $patient->id, $key, JournalNoteDraft::slotForEntry($entry->id));
-        }
 
         if ($request->hasFile('attachment')) {
             $vault = MedicalVault::activeForUser($user->id);

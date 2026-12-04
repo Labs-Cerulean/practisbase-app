@@ -90,7 +90,7 @@ class JournalNoteDraftTest extends TestCase
         $this->assertCount(1, ClinicalEntry::query()->where('user_id', 8)->get());
     }
 
-    public function test_saving_the_same_text_as_a_journal_note_clears_the_draft_and_leaves_the_note(): void
+    public function test_a_saved_journal_note_leaves_the_encrypted_draft_row_in_place(): void
     {
         $fields = ['history' => 'Two days'];
         $resolved = [
@@ -120,8 +120,15 @@ class JournalNoteDraftTest extends TestCase
         ]);
 
         $this->assertNull(JournalNoteDraft::present(14, 19, $this->key, JournalNoteDraft::SLOT_NEW));
-        $this->assertSame(1, ClinicalEntry::query()->where('entry_type', 'journal')->count());
-        $this->assertSame(0, ClinicalEntry::query()->where('entry_type', ClinicalEntry::JOURNAL_DRAFT)->count());
-        $this->assertNotNull(ClinicalEntry::query()->find($saved->id));
+
+        $drafts = ClinicalEntry::query()->where('user_id', 14)->where('entry_type', ClinicalEntry::JOURNAL_DRAFT)->get();
+        $this->assertCount(1, $drafts);
+        $this->assertSame(14, (int) $drafts[0]->user_id);
+        $this->assertStringNotContainsString('Sore throat', $drafts[0]->payload_ciphertext);
+
+        $onTheChart = ClinicalEntry::query()->where('user_id', 14)->exceptJournalDrafts()->get();
+        $this->assertCount(1, $onTheChart);
+        $this->assertSame($saved->id, $onTheChart[0]->id);
+        $this->assertSame('journal', $onTheChart[0]->entry_type);
     }
 }

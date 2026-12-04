@@ -42,11 +42,10 @@
             @csrf
             @method('PUT')
             @if($isJournal)
-                <div data-note-draft-status hidden style="margin-bottom: 0.75rem;">
-                    <div data-note-draft-label style="font-weight: 800; color: #92400e;">Unsaved</div>
-                    <div data-note-draft-hint style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.2rem;">Not stored yet. Keep this chart open.</div>
+                <div data-note-draft-status hidden style="margin: -0.15rem 0 0.65rem; font-size: 0.75rem; line-height: 1.3;">
+                    <span data-note-draft-label style="font-weight: 700; color: #92400e;">Unsaved</span>
+                    <span data-note-draft-hint style="color: var(--text-muted); margin-left: 0.35rem;">Not stored yet. Keep this chart open.</span>
                 </div>
-                <div data-note-draft-banner hidden style="background: #eff6ff; color: #1e3a8a; padding: 0.65rem 0.8rem; border-radius: var(--radius-md); margin-bottom: 0.75rem; font-size: 0.85rem; font-weight: 700;">Unsaved note restored.</div>
             @endif
             <input type="hidden" name="entry_type" value="{{ $entry->entry_type }}">
 

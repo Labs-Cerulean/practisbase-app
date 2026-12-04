@@ -88,8 +88,9 @@ class JournalNoteDraft
     }
 
     /**
-     * Chart-only. Returns null when nothing is stored, or when the draft
-     * is already the saved journal note.
+     * Chart compose only. Returns null when nothing is stored, or when this
+     * draft already matches the saved journal note, so the chart shows that
+     * note. The draft row is left in the database either way.
      *
      * @return array<string, mixed>|null
      */
@@ -102,8 +103,6 @@ class JournalNoteDraft
 
         $savedPayload = self::savedPayload($userId, $patientId, $key, $slot, $saved);
         if (is_array($savedPayload) && self::sameNote($draft, $savedPayload)) {
-            self::forget($userId, $patientId, $key, $slot);
-
             return null;
         }
 
